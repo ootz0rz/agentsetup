@@ -1,0 +1,148 @@
+# Installed by agentsetup. Mirrors issue labels onto the project board.
+#
+# Agents cannot reach the board directly, so they move a card by putting a
+# status label on the issue (for example status:blocked). This workflow copies
+# that onto the board and removes the previous status label.
+#
+# What it does:
+#   issue opened      add the card; use its status label, or the default status
+#   status label set  move the card to that status
+#   other label set   mirror it into a board field if one is mapped (Task type)
+#   issue closed      "completed" moves the card to Done; status labels are removed
+#   issue reopened    back to the default status
+#
+# Statuses with no label (Ready, Cancelled) can only be set on the board.
+# The sync is one-way. If you move a card on the board, the issue keeps its old
+# status label until an agent sets the next one.
+#
+# SECURITY: the token in this secret can reach every repository on the account.
+# Never reference it from a workflow that checks out and runs repository code.
+
+name: Board sync
+
+on:
+  issues:
+    types: [opened, reopened, closed, labeled]
+
+permissions: {}
+
+concurrency:
+  group: board-sync-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-slim
+    timeout-minutes: 3
+    steps:
+      - name: Mirror labels to the board
+        uses: actions/github-script@v8
+        env:
+          BOARD_CONFIG: >-
+            __BOARD_CONFIG_JSON__
+        with:
+          github-token: ${{ secrets.__BOARD_SECRET__ }}
+          script: |
+            const cfg = JSON.parse(process.env.BOARD_CONFIG);
+            const action = context.payload.action;
+            const eventLabel = context.payload.label ? context.payload.label.name : null;
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.issue.number;
+
+            // Several events can arrive close together, so act on the issue as
+            // it is now rather than on what this one event carried.
+            const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number });
+            const labels = issue.labels.map(l => (typeof l === 'string' ? l : l.name));
+
+            const found = await github.graphql(
+              `query($login: String!, $number: Int!) {
+                 repositoryOwner(login: $login) {
+                   ... on ProjectV2Owner {
+                     projectV2(number: $number) {
+                       id
+                       fields(first: 100) {
+                         nodes { ... on ProjectV2SingleSelectField { id name options { id name } } }
+                       }
+                     }
+                   }
+                 }
+               }`,
+              { login: cfg.owner, number: cfg.number });
+            const project = found.repositoryOwner && found.repositoryOwner.projectV2;
+            if (!project) {
+              core.setFailed(`Project #${cfg.number} owned by ${cfg.owner} was not found. Check the token.`);
+              return;
+            }
+            const fields = {};
+            for (const f of project.fields.nodes) {
+              if (f && f.name) fields[f.name] = f;
+            }
+
+            // Adding an issue that is already on the board returns its card.
+            const added = await github.graphql(
+              `mutation($project: ID!, $content: ID!) {
+                 addProjectV2ItemById(input: {projectId: $project, contentId: $content}) {
+                   item {
+                     id
+                     fieldValueByName(name: "Status") {
+                       ... on ProjectV2ItemFieldSingleSelectValue { name }
+                     }
+                   }
+                 }
+               }`,
+              { project: project.id, content: issue.node_id });
+            const item = added.addProjectV2ItemById.item;
+            const currentStatus = item.fieldValueByName ? item.fieldValueByName.name : null;
+
+            async function setSelect(fieldName, optionName) {
+              const field = fields[fieldName];
+              const option = field && field.options.find(o => o.name === optionName);
+              if (!option) {
+                core.warning(`The board has no "${optionName}" option in "${fieldName}".`);
+                return;
+              }
+              await github.graphql(
+                `mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
+                   updateProjectV2ItemFieldValue(input: {
+                     projectId: $project, itemId: $item, fieldId: $field,
+                     value: {singleSelectOptionId: $option}
+                   }) { projectV2Item { id } }
+                 }`,
+                { project: project.id, item: item.id, field: field.id, option: option.id });
+              core.info(`${fieldName} -> ${optionName}`);
+            }
+
+            // Status. Only events that are about status may change it, so a
+            // card you moved by hand is not pulled back by an unrelated label.
+            const statusLabels = labels.filter(l => l in cfg.status);
+            const newest = statusLabels.length ? statusLabels[statusLabels.length - 1] : null;
+            let keep = null;
+            let wanted = null;
+            if (issue.state === 'closed') {
+              if (issue.state_reason === 'completed') wanted = cfg.onCompleted;
+            } else if (action === 'labeled' && eventLabel in cfg.status && labels.includes(eventLabel)) {
+              keep = eventLabel;
+              wanted = cfg.status[eventLabel];
+            } else if (action === 'opened' || action === 'reopened' || !currentStatus) {
+              keep = newest;
+              wanted = newest ? cfg.status[newest] : (action === 'reopened' ? cfg.onReopen : cfg.onOpen);
+            } else {
+              keep = newest;
+            }
+            if (wanted && wanted !== currentStatus) await setSelect('Status', wanted);
+
+            // One status label at a time, and none once the issue is closed.
+            for (const label of statusLabels) {
+              if (label === keep) continue;
+              try {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number, name: label });
+              } catch (error) {
+                if (error.status !== 404) throw error;
+              }
+            }
+
+            // Other fields mirrored from labels, for example Task type.
+            for (const [fieldName, map] of Object.entries(cfg.fields)) {
+              const hit = labels.find(l => l in map);
+              if (hit) await setSelect(fieldName, map[hit]);
+            }
