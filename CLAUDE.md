@@ -5,8 +5,9 @@ Guidance for any agent, and any person, working in this repository.
 ## What this is
 
 `agentsetup` is the control repo for H's self-hosted AI engineering team: one always-on
-Windows desktop that runs coding agents inside Docker sandboxes, one private GitHub repo per
-project, and H directing the work from a laptop or a phone.
+Windows desktop that runs coding agents inside Docker sandboxes, one sandbox per project
+holding that project's private GitHub repos, tasks in Linear, agents started from Orca, and
+H directing the work from a laptop or a phone.
 
 It holds three things:
 
@@ -17,18 +18,18 @@ It holds three things:
 **H** is the owner: architect and lead. H approves designs, commits, and merges.
 Full picture: [docs/project.md](docs/project.md).
 
-## Warning: the wizard is behind the design
+## The wizard has not been run for real
 
-`agentsetup.py`, `templates/board-sync.yml` and `README.md` implement a tracking design that
-H rejected on 2026-12-20: status labels copied onto a project board by a workflow, using a
-token that reaches every repo on the account. See
-[docs/decisions/2026-12-20-tracking-model.md](docs/decisions/2026-12-20-tracking-model.md).
+`agentsetup.py` was revised on 2026-12-20 to the agreed design
+([docs/decisions/2026-12-20-wizard-revision.md](docs/decisions/2026-12-20-wizard-revision.md)).
+It has been tested against stand-in `gh` and `sbx` programs on Linux, and H ran both dry
+runs on the desktop on 2026-12-20. A dry run only reads. No step that changes GitHub or a
+sandbox has run.
 
-- Do not run `agentsetup.py board` or `agentsetup.py project` as they stand.
-- The wizard has never been run against H's GitHub account or sandboxes. It was tested only
-  against stand-in `gh` and `sbx` programs.
+- The real run is H's to start, on the desktop (roadmap phase 7).
+- Do not run it for real without H's go.
 
-Remove this section when the wizard has been revised (roadmap phase 6).
+Remove this section after that first real run.
 
 ## Docs are canon: read these first
 
@@ -40,8 +41,9 @@ This file is only the index. Read in order:
 4. [docs/facts.md](docs/facts.md): what the tools actually do, each with its source and the date checked
 5. [docs/decisions/](docs/decisions/README.md): dated decision records. The *why*. Settled calls are not re-opened without a new reason
 6. [docs/replacing-docs-with-tasks.md](docs/replacing-docs-with-tasks.md): analysis of moving a
-   project's `docs/` system onto GitHub issues, and what would be missing
-7. [README.md](README.md): the wizard as built. Out of date; see the warning above
+   project's `docs/` system onto tasks, and what would be missing. Written for GitHub
+   issues; not yet redone for Linear
+7. [README.md](README.md): the wizard as built: its commands, what each changes, the token
 
 Status lives only in the roadmap. Do not restate it elsewhere; it drifts.
 
@@ -51,7 +53,8 @@ Status lives only in the roadmap. Do not restate it elsewhere; it drifts.
   running the wizard, and touching GitHub or a sandbox wait for H's go. H, 2026-12-20: "We
   should work together at each step to make sure that the architecture makes sense, and that
   we're using the tools I actually want to use."
-- **Leave commits to H.** Agents write files here. H reviews, commits and pushes.
+- **Leave commits to H.** Agents write files here. H reviews, commits and pushes. An agent
+  commits only when H asks for that commit, and never pushes.
 - **Secrets never pass through an agent.** No token is pasted into a chat, read by the
   wizard, or written to a file in this repo. Tokens go straight from H's clipboard into the
   prompt of `sbx` or `gh`.

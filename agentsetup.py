@@ -6,18 +6,21 @@
 #     "tomli-w>=1.0",
 # ]
 # ///
-"""agentsetup: a wizard that prepares GitHub and a Docker sandbox for an AI-agent project.
+"""agentsetup: a wizard that prepares GitHub repos and a Docker sandbox for an AI-agent project.
 
     uv run agentsetup.py             menu
-    uv run agentsetup.py board       one-time: create the project board
-    uv run agentsetup.py project     per project: GitHub, sandbox, guided manual steps
-    uv run agentsetup.py rotate      replace a project's tokens
+    uv run agentsetup.py machine     once per computer that hosts sandboxes
+    uv run agentsetup.py project     per project: repos, sandbox, guided by-hand steps
+    uv run agentsetup.py rotate      replace a project's GitHub token
     uv run agentsetup.py status      check tools and list projects
 
 Add --dry-run to any command to see every change without making it.
 
-The wizard never reads or stores a token. Tokens are pasted straight into the
-prompts of `sbx` and `gh`, which keep them in their own secret stores.
+Tasks live in Linear and agents are run from Orca. The wizard touches neither:
+it guides you through the few steps in each that only a person can do.
+
+The wizard never reads or stores a token. The agent's token is pasted straight
+into the prompt of `sbx`, which keeps it in its own secret store.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ import argparse
 import base64
 import datetime as dt
 import json
+import platform
 import re
 import shlex
 import shutil
@@ -45,148 +49,11 @@ from rich.panel import Panel
 from rich.table import Table
 
 # =============================================================================
-# CONFIG: the board schema and defaults. Edit here, then re-run `board`.
-# Re-running is safe: existing options keep their identity and nothing that
-# already exists on the board is removed.
+# CONFIG: defaults and names. Edit here.
 # =============================================================================
 
-BOARD_TITLE = "Engineering HQ"
-
-# The Status column.
-#   label  the label an agent puts on an issue to move its card. None means the
-#          status can only be set on the board, which only you can reach.
-#   color  shows whose move it is:
-#          GRAY parked, BLUE/YELLOW agent working, GREEN queued for an agent,
-#          RED/ORANGE waiting on you, PURPLE finished.
-STATUSES = [
-    {"name": "Backlog", "color": "GRAY", "label": "status:backlog",
-     "description": "Captured, not yet shaped or prioritised."},
-    {"name": "Discovery", "color": "BLUE", "label": "status:discovery",
-     "description": "Agent is investigating feasibility or scope."},
-    {"name": "Planning", "color": "BLUE", "label": "status:planning",
-     "description": "Agent is writing the plan and acceptance criteria."},
-    {"name": "Ready", "color": "GREEN", "label": None,
-     "description": "Approved by you. Available for an agent to start."},
-    {"name": "In Progress", "color": "YELLOW", "label": "status:in-progress",
-     "description": "Agent is implementing."},
-    {"name": "Blocked", "color": "RED", "label": "status:blocked",
-     "description": "Cannot continue. See the latest comment."},
-    {"name": "Needs Human Decision", "color": "RED", "label": "status:needs-human",
-     "description": "Waiting on a decision from you."},
-    {"name": "PR Review", "color": "ORANGE", "label": "status:pr-review",
-     "description": "Pull request open and waiting for your review."},
-    {"name": "QA / Verification", "color": "YELLOW", "label": "status:qa",
-     "description": "Agent is verifying the change."},
-    {"name": "Done", "color": "PURPLE", "label": None,
-     "description": "Closed as completed. Set automatically."},
-    {"name": "Cancelled", "color": "GRAY", "label": None,
-     "description": "Will not be done. Set by you."},
-]
-
-# A new GitHub project starts with Todo / In Progress / Done. Reuse "Todo".
-RENAME_DEFAULT_OPTIONS = {"Todo": "Backlog"}
-
-STATUS_ON_OPEN = "Backlog"        # new issue with no status label
-STATUS_ON_REOPEN = "Backlog"      # reopened issue with no status label
-STATUS_ON_COMPLETED = "Done"      # issue closed as completed
-
-# Custom fields. Repository, Milestone, Linked pull requests and dependencies
-# already exist in GitHub, so they are not listed here.
-#   from_labels  mirrors an issue label into the field (label -> option name).
-FIELDS = [
-    {"name": "Priority", "type": "SINGLE_SELECT", "options": [
-        ("P0 Critical", "RED", "Drop everything."),
-        ("P1 High", "ORANGE", "Next up."),
-        ("P2 Normal", "YELLOW", "Planned work."),
-        ("P3 Low", "GRAY", "Nice to have."),
-    ]},
-    {"name": "Task type", "type": "SINGLE_SELECT", "options": [
-        ("Feature", "GREEN", "New capability."),
-        ("Bug", "RED", "Something is broken."),
-        ("Technical debt", "ORANGE", "Cleanup or refactoring."),
-        ("Documentation", "BLUE", "Docs only."),
-    ], "from_labels": {
-        "feature": "Feature",
-        "bug": "Bug",
-        "technical-debt": "Technical debt",
-        "documentation": "Documentation",
-    }},
-    {"name": "Agent role", "type": "SINGLE_SELECT", "options": [
-        ("Engineering Lead", "PURPLE", "Decomposition, dependencies, coordination."),
-        ("Product Manager", "PURPLE", "Requirements and acceptance criteria."),
-        ("Architect", "PURPLE", "Design proposals and ADRs."),
-        ("Frontend Engineer", "BLUE", "UI, accessibility, client side."),
-        ("Backend Engineer", "BLUE", "APIs, business logic, data."),
-        ("Full-Stack Engineer", "BLUE", "End-to-end features."),
-        ("DevOps Engineer", "GRAY", "Infrastructure, CI/CD, environments."),
-        ("QA Engineer", "YELLOW", "Tests and verification."),
-        ("Code Reviewer", "YELLOW", "Correctness and maintainability review."),
-        ("Security Reviewer", "RED", "Security and dependency review."),
-        ("Researcher", "GREEN", "Investigation and feasibility."),
-        ("Maintenance Engineer", "GRAY", "Bug fixes, updates, technical debt."),
-    ]},
-    {"name": "Agent session", "type": "TEXT"},
-    {"name": "Complexity", "type": "SINGLE_SELECT", "options": [
-        ("XS", "GRAY", "Minutes."),
-        ("S", "GREEN", "Under an hour."),
-        ("M", "YELLOW", "A few hours."),
-        ("L", "ORANGE", "A day or more."),
-        ("XL", "RED", "Should probably be split."),
-    ]},
-    {"name": "Risk", "type": "SINGLE_SELECT", "options": [
-        ("Low", "GREEN", "Contained and easy to undo."),
-        ("Medium", "YELLOW", "Touches shared code or data."),
-        ("High", "RED", "Security, data loss or architecture."),
-    ]},
-    {"name": "Target date", "type": "DATE"},
-    {"name": "Approval", "type": "SINGLE_SELECT", "options": [
-        ("Merge only", "GRAY", "You review the pull request."),
-        ("Plan and merge", "YELLOW", "You approve the plan before work starts."),
-        ("Architecture decision", "RED", "Needs a decision from you first."),
-    ]},
-]
-
-# Repo labels that are not statuses: (name, colour, description).
-LABELS = [
-    ("feature", "1A7F37", "New capability."),
-    ("bug", "CF222E", "Something is broken."),
-    ("technical-debt", "BC4C00", "Cleanup or refactoring."),
-    ("documentation", "0969DA", "Docs only."),
-    ("frontend", "8250DF", "Area: UI and client side."),
-    ("backend", "8250DF", "Area: APIs, logic, data."),
-    ("devops", "8250DF", "Area: infrastructure and CI."),
-    ("security", "8250DF", "Area: security."),
-    ("research", "8250DF", "Area: investigation."),
-    ("needs-architecture", "B60205", "Touches architecture. Needs a decision before work continues."),
-]
-
-LABEL_COLOR = {
-    "GRAY": "8B949E", "BLUE": "0969DA", "GREEN": "1A7F37", "YELLOW": "BF8700",
-    "ORANGE": "BC4C00", "RED": "CF222E", "PINK": "BF3989", "PURPLE": "8250DF",
-}
-
-# Board views. `fields` are extra columns or card fields to show.
-VIEWS = [
-    {"name": "Needs me", "layout": "board",
-     "filter": 'status:"Blocked","Needs Human Decision","PR Review"',
-     "fields": ["Priority", "Repository"]},
-    {"name": "Active", "layout": "board",
-     "filter": 'status:"Ready","In Progress","PR Review","QA / Verification"',
-     "fields": ["Priority", "Repository", "Agent role"]},
-    {"name": "Pipeline", "layout": "board",
-     "filter": '-status:"Cancelled"',
-     "fields": ["Priority", "Repository"]},
-    {"name": "Backlog", "layout": "table",
-     "filter": 'status:"Backlog","Discovery","Planning"',
-     "fields": ["Status", "Priority", "Repository", "Task type", "Complexity"]},
-    {"name": "Roadmap", "layout": "roadmap",
-     "filter": '-status:"Done","Cancelled"',
-     "fields": []},
-    {"name": "All fields", "layout": "table", "filter": "",
-     "fields": ["Status", "Priority", "Repository", "Task type", "Agent role",
-                "Agent session", "Complexity", "Risk", "Target date", "Approval",
-                "Milestone", "Linked pull requests", "Labels"]},
-]
+# How the working agreement refers to the person who assigns and reviews work.
+OWNER_NAME = "H"
 
 DEFAULTS = {
     "agent": "claude",
@@ -197,14 +64,61 @@ DEFAULTS = {
     "workspace_dir": "/home/agent/workspace",
 }
 
-# What the agent's token may do. Nothing else is granted: no Administration
-# (settings, rulesets, deleting the repo), no Workflows, no Secrets.
-AGENT_TOKEN_PERMISSIONS = {"contents": "write", "pull_requests": "write", "issues": "write"}
+# What the agent's GitHub token may do. Nothing else is granted: no Issues
+# (tasks live in Linear), no Administration (settings, rulesets, deleting the
+# repo), no Workflows, no Secrets.
+AGENT_TOKEN_PERMISSIONS = {"contents": "write", "pull_requests": "write"}
 
-RULESET_NAME = "agentsetup: protect default branch"
-BOARD_SECRET = "BOARD_TOKEN"
+# Sandboxes without host folders need at least this version of sbx.
+MIN_SBX_VERSION = (0, 42, 0)
+
+# Two rulesets per repo. Nobody is exempt from either, the owner included: an agent works
+# under the owner's account, so an exemption for the owner would exempt the agent.
+RULESETS = {
+    "branch": {
+        "name": "agentsetup: protect default branch",
+        "target": "branch",
+        "include": ["~DEFAULT_BRANCH"],
+        "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}],
+        "already": "default branch cannot be deleted or force-pushed",
+        "done": "default branch protected from deletion and force-push",
+    },
+    # Creating a tag stays allowed, or the owner could not tag a release either.
+    "tag": {
+        "name": "agentsetup: protect tags",
+        "target": "tag",
+        "include": ["~ALL"],
+        "rules": [{"type": "deletion"}, {"type": "update"}],
+        "already": "existing tags cannot be moved or deleted",
+        "done": "existing tags can no longer be moved or deleted. This binds you too: "
+                "to move or delete one, switch the ruleset off in the repo's settings first",
+    },
+}
 BOOTSTRAP_BRANCH_PREFIX = "agentsetup/bootstrap-"
-VIEWS_API_VERSION = "2026-03-10"
+
+# Files the wizard adds to each repo, through a pull request.
+PR_TEMPLATE_PATH = ".github/pull_request_template.md"
+AGENTS_PATH = "AGENTS.md"
+CLAUDE_PATH = "CLAUDE.md"
+
+# Markers. Text between a start and an end marker belongs to the wizard and is
+# replaced on a re-run. Everything outside them is left alone.
+PR_TEMPLATE_MARK = "<!-- agentsetup:pull-request-template -->"
+AGREEMENT_START = "<!-- agentsetup:working-agreement:start -->"
+AGREEMENT_END = "<!-- agentsetup:working-agreement:end -->"
+POINTER_START = "<!-- agentsetup:agents-pointer:start -->"
+POINTER_END = "<!-- agentsetup:agents-pointer:end -->"
+
+# Claude Code reads CLAUDE.md, not AGENTS.md. The bare @AGENTS.md line is what
+# makes it load the file, so it must stay outside backticks.
+POINTER_BLOCK = "\n".join([
+    POINTER_START,
+    "The rules for working in this repository are in [AGENTS.md](AGENTS.md).",
+    "The line below loads that file for Claude Code, which does not read it otherwise.",
+    "",
+    "@AGENTS.md",
+    POINTER_END,
+])
 
 # =============================================================================
 # Plumbing
@@ -213,7 +127,7 @@ VIEWS_API_VERSION = "2026-03-10"
 ROOT = Path(__file__).resolve().parent
 TEMPLATES = ROOT / "templates"
 PROJECTS = ROOT / "projects"
-BOARD_FILE = ROOT / "board.toml"
+MACHINES = ROOT / "machines"
 
 console = Console()
 
@@ -233,7 +147,6 @@ class Ctx:
     gh: str = "gh"
     sbx: str | None = None
     login: str = ""
-    user_id: int = 0
     scopes: set[str] = field(default_factory=set)
 
 
@@ -288,13 +201,10 @@ def sh(ctx: Ctx, cmd: list[str], *, mutate: bool = False, check: bool = True,
 
 
 def rest(ctx: Ctx, method: str, path: str, body: dict | None = None, *,
-         mutate: bool = False, missing_ok: bool = False,
-         headers: list[str] | None = None):
+         mutate: bool = False, missing_ok: bool = False):
     """Call the GitHub REST API through gh. Returns parsed JSON, or None for a
     404 when missing_ok is set, or None in dry-run for a mutating call."""
     cmd = [ctx.gh, "api", "--method", method, path]
-    for h in headers or []:
-        cmd += ["-H", h]
     if body is not None:
         cmd += ["--input", "-"]
     cp = sh(ctx, cmd, mutate=mutate, check=False,
@@ -308,28 +218,6 @@ def rest(ctx: Ctx, method: str, path: str, body: dict | None = None, *,
         raise StepError(f"GitHub API {method} {path} failed.\n{detail}")
     out = cp.stdout.strip()
     return json.loads(out) if out else {}
-
-
-def graphql(ctx: Ctx, query: str, variables: dict | None = None, *,
-            mutate: bool = False, what: str = ""):
-    """Call the GitHub GraphQL API through gh. Returns the `data` object, or
-    None in dry-run for a mutation."""
-    if mutate and ctx.dry_run:
-        console.print(f"  [yellow]dry-run[/] would {escape(what or 'call GraphQL')}")
-        return None
-    if mutate and what:
-        console.print(f"  [dim]{escape(what)}[/]")
-    body = json.dumps({"query": query, "variables": variables or {}})
-    cp = sh(ctx, [ctx.gh, "api", "graphql", "--input", "-"], check=False, stdin=body)
-    try:
-        payload = json.loads(cp.stdout) if cp.stdout.strip() else {}
-    except json.JSONDecodeError:
-        payload = {}
-    if cp.returncode != 0 or payload.get("errors"):
-        errors = payload.get("errors") or []
-        detail = "; ".join(e.get("message", "") for e in errors) or (cp.stderr or "").strip()
-        raise StepError(f"GitHub GraphQL call failed ({what or 'query'}).\n{detail}")
-    return payload.get("data") or {}
 
 
 # ----- prompts ---------------------------------------------------------------
@@ -405,6 +293,15 @@ def run_step(ctx: Ctx, report: Report, title: str, fn) -> None:
     report.add(title, state, detail)
 
 
+def read_toml(path: Path) -> dict:
+    return tomllib.loads(path.read_text(encoding="utf-8"))
+
+
+def write_toml(path: Path, data: dict) -> None:
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(tomli_w.dumps(data).encode("utf-8"))
+
+
 # =============================================================================
 # Preflight
 # =============================================================================
@@ -423,8 +320,7 @@ def preflight(ctx: Ctx, grant: bool = True) -> None:
         raise StepError("`gh` is not signed in. Run `gh auth login`, then re-run.\n"
                         + (cp.stderr or "").strip())
     head, _, body = cp.stdout.replace("\r\n", "\n").partition("\n\n")
-    user = json.loads(body)
-    ctx.login, ctx.user_id = user["login"], int(user["id"])
+    ctx.login = json.loads(body)["login"]
     for line in head.splitlines():
         if line.lower().startswith("x-oauth-scopes:"):
             ctx.scopes = {s.strip() for s in line.split(":", 1)[1].split(",") if s.strip()}
@@ -438,311 +334,138 @@ def preflight(ctx: Ctx, grant: bool = True) -> None:
 
     if not ctx.scopes:
         console.print("  [yellow]Could not read gh's permissions.[/] If a later step is refused, run:\n"
-                      "    gh auth refresh -h github.com -s project,workflow")
+                      "    gh auth refresh -h github.com -s repo")
         return
-    missing = {"project", "workflow", "repo"} - ctx.scopes
-    if not missing:
+    if "repo" in ctx.scopes:
         return
-    wanted = ",".join(sorted(missing))
-    console.print(f"  gh is missing permission for: [yellow]{wanted}[/]\n"
-                  "  project = manage the board, workflow = add the label-sync workflow file.")
+    console.print("  gh is missing the [yellow]repo[/] permission, which the wizard needs to add\n"
+                  "  rulesets and open pull requests.")
     if ctx.dry_run or not grant:
-        console.print(f"  To grant them: gh auth refresh -h github.com -s {wanted}")
+        console.print("  To grant it: gh auth refresh -h github.com -s repo")
         return
-    if ask_confirm(ctx, "Grant them now? (gh opens your browser)", True):
-        sh(ctx, [ctx.gh, "auth", "refresh", "-h", "github.com", "-s", wanted],
+    if ask_confirm(ctx, "Grant it now? (gh opens your browser)", True):
+        sh(ctx, [ctx.gh, "auth", "refresh", "-h", "github.com", "-s", "repo"],
            mutate=True, interactive=True)
-        ctx.scopes |= missing
+        ctx.scopes.add("repo")
 
 
 # =============================================================================
-# Board (one-time)
+# Machine (once per computer that hosts sandboxes)
 # =============================================================================
 
-Q_VIEWER_PROJECTS = """
-query { viewer { id login projectsV2(first: 100) { nodes { id number title url closed } } } }
-"""
-
-Q_PROJECT_FIELDS = """
-query($id: ID!) {
-  node(id: $id) {
-    ... on ProjectV2 {
-      items(first: 1) { totalCount }
-      fields(first: 100) {
-        nodes {
-          ... on ProjectV2FieldCommon { id name dataType }
-          ... on ProjectV2SingleSelectField { options { id name color description } }
-        }
-      }
-    }
-  }
-}
-"""
-
-Q_PROJECT_VIEW_IDS = """
-query($id: ID!) {
-  node(id: $id) {
-    ... on ProjectV2 {
-      views(first: 50) { nodes { name } }
-      fields(first: 100) {
-        nodes {
-          ... on ProjectV2Field { name databaseId }
-          ... on ProjectV2SingleSelectField { name databaseId }
-          ... on ProjectV2IterationField { name databaseId }
-        }
-      }
-    }
-  }
-}
-"""
-
-M_CREATE_PROJECT = """
-mutation($owner: ID!, $title: String!) {
-  createProjectV2(input: {ownerId: $owner, title: $title}) { projectV2 { id number url title } }
-}
-"""
-
-M_CREATE_FIELD = """
-mutation($input: CreateProjectV2FieldInput!) {
-  createProjectV2Field(input: $input) { projectV2Field { ... on ProjectV2FieldCommon { id name } } }
-}
-"""
-
-M_UPDATE_FIELD = """
-mutation($input: UpdateProjectV2FieldInput!) {
-  updateProjectV2Field(input: $input) { projectV2Field { ... on ProjectV2FieldCommon { id name } } }
-}
-"""
+def machine_name() -> str:
+    raw = (platform.node() or "this-computer").split(".")[0].lower()
+    return re.sub(r"[^a-z0-9-]+", "-", raw).strip("-") or "this-computer"
 
 
-def load_board() -> dict | None:
-    if not BOARD_FILE.exists():
-        return None
-    return tomllib.loads(BOARD_FILE.read_text(encoding="utf-8"))
+def machine_file() -> Path:
+    return MACHINES / f"{machine_name()}.toml"
 
 
-def save_board(ctx: Ctx, board: dict) -> None:
+def load_machine() -> dict:
+    path = machine_file()
+    return read_toml(path) if path.exists() else {"host": machine_name()}
+
+
+def save_machine(ctx: Ctx, machine: dict) -> None:
+    if not ctx.dry_run:
+        write_toml(machine_file(), machine)
+
+
+def step_sbx_version(ctx: Ctx, machine: dict):
+    cp = sh(ctx, [ctx.sbx, "version"], check=False)
+    text = (cp.stdout or cp.stderr or "").strip()
+    found = re.search(r"(\d+)\.(\d+)\.(\d+)", text)
+    if not found:
+        return "done", "could not read the version; carrying on"
+    version = tuple(int(part) for part in found.groups())
+    shown = ".".join(str(part) for part in version)
+    if version < MIN_SBX_VERSION:
+        wanted = ".".join(str(part) for part in MIN_SBX_VERSION)
+        raise StepError(f"sbx {shown} is installed. Sandboxes without host folders need {wanted} or later.\n"
+                        "Update sbx, then re-run.")
+    machine["sbx_version"] = shown
+    save_machine(ctx, machine)
+    return "done", f"sbx {shown}"
+
+
+def step_global_github_secret(ctx: Ctx):
+    """Read-only. sbx gives a sandbox the global GitHub secret when it has none of its own."""
+    cp = sh(ctx, [ctx.sbx, "secret", "ls"], check=False)
+    by_hand = "run `sbx secret ls` and check there is no (global) github line"
+    if cp.returncode != 0:
+        return "pending", f"could not list sbx's secrets; {by_hand}"
+    lines = [line.lower() for line in cp.stdout.splitlines()]
+    if any("github" in line and "global" in line for line in lines):
+        note("sbx holds a [bold]global[/] GitHub secret on this computer.\n\n"
+             "A sandbox that has no GitHub token of its own uses the global one, so an agent\n"
+             "could reach every repository that token can. A project's own token takes\n"
+             "precedence once it is set, but a new or rebuilt sandbox is uncovered until then.\n\n"
+             "To remove it:   [bold]sbx secret rm github[/]\n"
+             "The wizard does not remove it for you.")
+        return "pending", "a global GitHub secret exists; remove it with: sbx secret rm github"
+    return "done", "no global GitHub secret; a sandbox can use only its own token"
+
+
+def step_ssh_setup(ctx: Ctx, machine: dict):
+    if machine.get("ssh_setup"):
+        return "already", f"set up on {machine['ssh_setup']}"
+    sh(ctx, [ctx.sbx, "setup", "ssh"], mutate=True, interactive=True)
     if ctx.dry_run:
-        return
-    BOARD_FILE.write_bytes(tomli_w.dumps(board).encode("utf-8"))
+        return "dry-run", "each sandbox becomes an SSH host named NAME.sbx on this computer"
+    machine["ssh_setup"] = dt.date.today().isoformat()
+    save_machine(ctx, machine)
+    return "done", "each sandbox is now an SSH host named NAME.sbx on this computer"
 
 
-def step_board_exists(ctx: Ctx, state: dict):
-    data = graphql(ctx, Q_VIEWER_PROJECTS)
-    viewer = data["viewer"]
-    for node in viewer["projectsV2"]["nodes"]:
-        if node and node["title"] == BOARD_TITLE and not node["closed"]:
-            previous = state.get("board") or {}
-            state["board"] = {"owner": viewer["login"], "user_id": ctx.user_id,
-                              "number": node["number"], "id": node["id"], "url": node["url"],
-                              "title": BOARD_TITLE}
-            if previous.get("id") == node["id"] and previous.get("settings_checked"):
-                state["board"]["settings_checked"] = True
-            save_board(ctx, state["board"])
-            return "already", f"{BOARD_TITLE} is project #{node['number']}: {node['url']}"
-    created = graphql(ctx, M_CREATE_PROJECT, {"owner": viewer["id"], "title": BOARD_TITLE},
-                      mutate=True, what=f'create the project "{BOARD_TITLE}" on your account')
-    if created is None:
-        return "dry-run", "the board does not exist yet, so the steps below only list what they would add"
-    project = created["createProjectV2"]["projectV2"]
-    state["board"] = {"owner": viewer["login"], "user_id": ctx.user_id, "number": project["number"],
-                      "id": project["id"], "url": project["url"], "title": BOARD_TITLE}
-    save_board(ctx, state["board"])
-    return "done", f"created project #{project['number']}: {project['url']}"
-
-
-def fetch_fields(ctx: Ctx, project_id: str) -> tuple[dict[str, dict], int]:
-    data = graphql(ctx, Q_PROJECT_FIELDS, {"id": project_id})
-    node = data["node"]
-    fields = {f["name"]: f for f in node["fields"]["nodes"] if f and f.get("name")}
-    return fields, node["items"]["totalCount"]
-
-
-def merged_options(existing: list[dict], wanted: list[dict], renames: dict[str, str]) -> tuple[list[dict], bool]:
-    """Build the option list to send. Options that already exist keep their id,
-    so cards that use them keep their value. Options that exist on the board but
-    are not in CONFIG are kept at the end rather than deleted."""
-    by_name = {o["name"]: o for o in existing}
-    for old, new in renames.items():
-        if old in by_name and new not in by_name:
-            by_name[new] = by_name.pop(old)
-    result, used = [], set()
-    for w in wanted:
-        entry = {"name": w["name"], "color": w["color"], "description": w["description"]}
-        current = by_name.get(w["name"])
-        if current:
-            entry["id"] = current["id"]
-            used.add(current["id"])
-        result.append(entry)
-    for o in existing:
-        if o["id"] not in used:
-            result.append({"id": o["id"], "name": o["name"], "color": o["color"],
-                           "description": o.get("description") or ""})
-
-    def shape(items):
-        return [(o["name"], o["color"], o.get("description") or "") for o in items]
-
-    return result, shape(result) != shape(existing)
-
-
-def step_status_options(ctx: Ctx, state: dict):
-    board = state.get("board")
-    if not board:
-        names = ", ".join(s["name"] for s in STATUSES)
-        return "dry-run", f"would set Status to: {names}"
-    fields, _ = fetch_fields(ctx, board["id"])
-    status = fields.get("Status")
-    if not status:
-        raise StepError("The project has no Status field, which is unexpected for a new project.")
-    options, changed = merged_options(status.get("options") or [], STATUSES, RENAME_DEFAULT_OPTIONS)
-    if not changed:
-        return "already", f"{len(STATUSES)} statuses in place"
-    result = graphql(ctx, M_UPDATE_FIELD, {"input": {"fieldId": status["id"], "singleSelectOptions": options}},
-                     mutate=True, what="set the Status options: " + ", ".join(o["name"] for o in options))
-    return ("dry-run" if result is None else "done"), f"{len(options)} statuses"
-
-
-def step_custom_fields(ctx: Ctx, state: dict):
-    board = state.get("board")
-    if not board:
-        return "dry-run", "would add: " + ", ".join(f["name"] for f in FIELDS)
-    fields, _ = fetch_fields(ctx, board["id"])
-    created, updated, dry = [], [], False
-    for spec in FIELDS:
-        wanted = [{"name": n, "color": c, "description": d} for n, c, d in spec.get("options", [])]
-        current = fields.get(spec["name"])
-        if current is None:
-            payload = {"projectId": board["id"], "dataType": spec["type"], "name": spec["name"]}
-            if wanted:
-                payload["singleSelectOptions"] = wanted
-            result = graphql(ctx, M_CREATE_FIELD, {"input": payload}, mutate=True,
-                             what=f'add the field "{spec["name"]}"')
-            dry = dry or result is None
-            created.append(spec["name"])
-        elif wanted:
-            options, changed = merged_options(current.get("options") or [], wanted, {})
-            if changed:
-                result = graphql(ctx, M_UPDATE_FIELD,
-                                 {"input": {"fieldId": current["id"], "singleSelectOptions": options}},
-                                 mutate=True, what=f'update the options of "{spec["name"]}"')
-                dry = dry or result is None
-                updated.append(spec["name"])
-    if not created and not updated:
-        return "already", f"{len(FIELDS)} custom fields in place"
-    parts = []
-    if created:
-        parts.append("added " + ", ".join(created))
-    if updated:
-        parts.append("updated " + ", ".join(updated))
-    return ("dry-run" if dry else "done"), "; ".join(parts)
-
-
-def step_views(ctx: Ctx, state: dict):
-    board = state.get("board")
-    if not board:
-        return "dry-run", "would add views: " + ", ".join(v["name"] for v in VIEWS)
-    try:
-        data = graphql(ctx, Q_PROJECT_VIEW_IDS, {"id": board["id"]})["node"]
-        have = {v["name"] for v in data["views"]["nodes"] if v}
-        ids = {f["name"]: f["databaseId"] for f in data["fields"]["nodes"]
-               if f and f.get("name") and f.get("databaseId")}
-    except (StepError, KeyError, TypeError) as exc:
-        return manual_views(ctx, VIEWS, f"could not read the board's views ({exc})")
-
-    missing = [v for v in VIEWS if v["name"] not in have]
-    if not missing:
-        return "already", f"{len(VIEWS)} views in place"
-
-    made, failed, why = [], [], ""
-    for view in missing:
-        body = {"name": view["name"], "layout": view["layout"]}
-        if view["filter"]:
-            body["filter"] = view["filter"]
-        visible = [ids[n] for n in view["fields"] if n in ids]
-        if visible and view["layout"] != "roadmap":
-            body["visible_fields"] = visible
-        if ctx.dry_run:
-            console.print(f"  [yellow]dry-run[/] would add the {view['layout']} view \"{escape(view['name'])}\"")
-            made.append(view["name"])
-            continue
-        ok = False
-        console.print(f"  [dim]add the {view['layout']} view \"{escape(view['name'])}\"[/]")
-        for owner in (str(board["user_id"]), board["owner"]):
-            try:
-                rest(ctx, "POST", f"users/{owner}/projectsV2/{board['number']}/views", body,
-                     headers=[f"X-GitHub-Api-Version: {VIEWS_API_VERSION}"])
-                ok = True
-                break
-            except StepError as exc:
-                why = str(exc).splitlines()[-1]
-        (made if ok else failed).append(view["name"])
-    if ctx.dry_run:
-        return "dry-run", "would add: " + ", ".join(made)
-    if failed:
-        return manual_views(ctx, [v for v in VIEWS if v["name"] in failed],
-                            f"GitHub refused to create them by API ({why})")
-    return "done", "added " + ", ".join(made)
-
-
-def manual_views(ctx: Ctx, views: list[dict], reason: str):
-    table = Table(title="Create these views by hand", title_justify="left")
-    table.add_column("Name")
-    table.add_column("Layout")
-    table.add_column("Filter (paste into the filter bar)")
-    table.add_column("Show these fields")
-    for v in views:
-        table.add_row(v["name"], v["layout"], v["filter"] or "(none)", ", ".join(v["fields"]) or "(default)")
-    console.print(f"  {escape(reason)}")
-    console.print(table)
-    console.print("  On the board: click [bold]+ New view[/], pick the layout, paste the filter, "
-                  "then use the view menu to choose fields and save.")
-    if ask_done(ctx, "Have you created these views?"):
-        return "done", "created by hand"
-    return "pending", "create the views listed above"
-
-
-def step_board_settings(ctx: Ctx, state: dict):
-    board = state.get("board") or {}
-    if board.get("settings_checked"):
+def machine_manual(ctx: Ctx, machine: dict, key: str, text: str, pending: str):
+    if machine.get(key):
         return "already", "confirmed on an earlier run"
-    url = board.get("url", "(the board URL)")
-    note("Two things on the board are worth doing by hand, once:\n\n"
-         f"1. Open {url}\n"
-         "2. Settings (the ... menu, top right) -> make sure Visibility is [bold]Private[/].\n"
-         "3. Open the [bold]Needs me[/] view and drag its tab to the first position,\n"
-         "   so the board opens on what is waiting for you.\n\n"
-         "You do not need GitHub's built-in project workflows. The label-sync\n"
-         "workflow that this wizard adds to each repo handles adding cards and\n"
-         "setting Done.")
+    note(text)
     if ask_done(ctx):
-        if board:
-            board["settings_checked"] = True
-            save_board(ctx, board)
+        machine[key] = True
+        save_machine(ctx, machine)
         return "done", ""
-    return "pending", "check visibility and put 'Needs me' first"
+    return "pending", pending
 
 
-def cmd_board(ctx: Ctx) -> None:
+def cmd_machine(ctx: Ctx) -> None:
     preflight(ctx)
-    report, state = Report(), {}
-    saved = load_board()
-    if saved:
-        state["board"] = saved
-    run_step(ctx, report, f'Project board "{BOARD_TITLE}"', lambda: step_board_exists(ctx, state))
-    run_step(ctx, report, "Status column", lambda: step_status_options(ctx, state))
-    run_step(ctx, report, "Custom fields", lambda: step_custom_fields(ctx, state))
-    run_step(ctx, report, "Views", lambda: step_views(ctx, state))
-    run_step(ctx, report, "Board settings (by hand)", lambda: step_board_settings(ctx, state))
-    report.show("Board")
-    if state.get("board") and not ctx.dry_run:
-        console.print(f"\nBoard details saved to {BOARD_FILE.name}. Next: [bold]uv run agentsetup.py project[/]")
+    if not ctx.sbx:
+        raise StepError("`machine` is for the computer that hosts the sandboxes, and sbx was not found here.")
+    machine, report = load_machine(), Report()
+    run_step(ctx, report, "sbx version", lambda: step_sbx_version(ctx, machine))
+    run_step(ctx, report, "No global GitHub secret", lambda: step_global_github_secret(ctx))
+    run_step(ctx, report, "SSH access to sandboxes", lambda: step_ssh_setup(ctx, machine))
+    run_step(ctx, report, "Pair your other computer's Orca with this one (by hand)", lambda: machine_manual(
+        ctx, machine, "orca_paired",
+        "This lets Orca on your laptop and phone drive the sandboxes on this computer.\n\n"
+        "1. On this computer, in Orca: Settings -> Remote Orca Servers -> Share,\n"
+        "   choose Another device, pick the Tailscale address, Create link.\n"
+        "2. On your other computer, in Orca: Settings -> Remote Orca Servers -> Add Server,\n"
+        "   paste the link.\n"
+        "3. On your phone, pair Orca Mobile with this computer the same way.\n\n"
+        "Whether a sandbox can then be driven from the other computer is checked per\n"
+        "project, in that project's end-to-end check.",
+        "pair Orca on your other devices with this computer"))
+    report.show(f"Machine {machine['host']}")
+    console.print("\n  Sandbox disks stay in sbx's default location. Moving them is not handled yet.")
+    if ctx.dry_run:
+        console.print("  Dry run: nothing was changed or saved.")
+    else:
+        console.print(f"  Saved in machines/{machine_file().name}. Next: [bold]uv run agentsetup.py project[/]")
 
 
 # =============================================================================
-# Project (per repo)
+# Project (a sandbox and one or more repos)
 # =============================================================================
 
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+-]*$")
+# sbx allows 2 to 63 letters, numbers, hyphens and periods. The wizard leaves out
+# periods, because the sandbox is reached as NAME.sbx.
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,61}[A-Za-z0-9]$")
+NAME_HELP = "2 to 63 letters, numbers and hyphens, starting and ending with a letter or number"
+RESERVED_NAMES = {"default", "con", "prn", "aux", "nul",
+                  *(f"com{n}" for n in range(1, 10)), *(f"lpt{n}" for n in range(1, 10))}
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 MEMORY_RE = re.compile(r"^[0-9]+[mg]$")
 
@@ -751,20 +474,28 @@ def project_file(name: str) -> Path:
     return PROJECTS / f"{name}.toml"
 
 
+def normalize_project(cfg: dict) -> dict:
+    """Accept project files written by the first version, which had one `repo`."""
+    if "repos" not in cfg and "repo" in cfg:
+        cfg["repos"] = [cfg.pop("repo")]
+    cfg.setdefault("repos", [])
+    cfg.setdefault("linear_project", "")
+    cfg.setdefault("network_allow", [])
+    progress = cfg.setdefault("progress", {})
+    if progress.get("cloned") is True:        # first version stored a flag
+        progress["cloned"] = list(cfg["repos"])
+    return cfg
+
+
 def list_projects() -> list[dict]:
     if not PROJECTS.exists():
         return []
-    out = []
-    for path in sorted(PROJECTS.glob("*.toml")):
-        out.append(tomllib.loads(path.read_text(encoding="utf-8")))
-    return out
+    return [normalize_project(read_toml(path)) for path in sorted(PROJECTS.glob("*.toml"))]
 
 
 def save_project(ctx: Ctx, cfg: dict) -> None:
-    if ctx.dry_run:
-        return
-    PROJECTS.mkdir(exist_ok=True)
-    project_file(cfg["name"]).write_bytes(tomli_w.dumps(cfg).encode("utf-8"))
+    if not ctx.dry_run:
+        write_toml(project_file(cfg["name"]), cfg)
 
 
 def mark(ctx: Ctx, cfg: dict, key: str, value=True) -> None:
@@ -772,39 +503,88 @@ def mark(ctx: Ctx, cfg: dict, key: str, value=True) -> None:
     save_project(ctx, cfg)
 
 
-def choose_project(ctx: Ctx, repo_arg: str | None, allow_new: bool = True) -> dict:
+def parse_repos(text: str) -> list[str]:
+    repos = []
+    for part in re.split(r"[,\s]+", text.strip()):
+        if part and part not in repos:
+            repos.append(part)
+    return repos
+
+
+def check_repos(repos: list[str]) -> str | None:
+    """Return a message if the list cannot be used, else None."""
+    if not repos:
+        return "Give at least one repository in the form owner/name"
+    for repo in repos:
+        if not REPO_RE.match(repo):
+            return f'"{repo}" is not in the form owner/name'
+    owners = {repo.split("/", 1)[0].lower() for repo in repos}
+    if len(owners) > 1:
+        return "All of a project's repos must have the same owner: one token cannot span owners"
+    return None
+
+
+def check_name(name: str) -> str | None:
+    """Return a message if the name cannot be used for a sandbox, else None."""
+    if not NAME_RE.match(name):
+        return NAME_HELP
+    if name.lower() in RESERVED_NAMES:
+        return f'"{name}" is a reserved name. Pick another'
+    return None
+
+
+def describe(cfg: dict) -> str:
+    return f"{cfg['name']}  ({', '.join(cfg['repos'])})"
+
+
+def choose_project(ctx: Ctx, target: str | None, allow_new: bool = True) -> dict:
     existing = list_projects()
-    if repo_arg:
+    if target:
         for cfg in existing:
-            if repo_arg in (cfg["repo"], cfg["name"]):
+            if target == cfg["name"] or target in cfg["repos"]:
                 return cfg
     if not allow_new:
-        if not existing or repo_arg:
+        if not existing or target:
             raise StepError("No saved project matches. Run `uv run agentsetup.py status` to list them.")
-        choices = [f"{c['name']}  ({c['repo']})" for c in existing]
+        choices = [describe(c) for c in existing]
         return existing[choices.index(ask_select(ctx, "Which project?", choices))]
-    if repo_arg:
-        if not REPO_RE.match(repo_arg):
-            raise StepError(f'"{repo_arg}" is not a saved project or an owner/repo name.')
-        return new_project(ctx, repo_arg)
+    if target:
+        if not REPO_RE.match(target):
+            raise StepError(f'"{target}" is not a saved project or an owner/repo name.')
+        return new_project(ctx, target)
     if existing and not ctx.yes:
-        choices = [f"{c['name']}  ({c['repo']})" for c in existing] + ["Set up a new project"]
+        choices = [describe(c) for c in existing] + ["Set up a new project"]
         picked = ask_select(ctx, "Which project?", choices)
         if picked != choices[-1]:
             return existing[choices.index(picked)]
-    repo = ask_text(ctx, "GitHub repository (owner/name):", f"{ctx.login}/",
-                    validate=lambda v: bool(REPO_RE.match(v.strip())) or "Use the form owner/name")
-    if not REPO_RE.match(repo):
-        raise StepError("A repository in the form owner/name is required.")
-    return new_project(ctx, repo)
+    return new_project(ctx, None)
 
 
-def new_project(ctx: Ctx, repo: str) -> dict:
-    short = repo.split("/", 1)[1]
-    heading(f"New project: {repo}")
-    console.print("  These answers are saved in projects/ so a re-run or a rebuild asks nothing.")
-    name = ask_text(ctx, "Sandbox name:", short,
-                    validate=lambda v: bool(NAME_RE.match(v.strip())) or "Letters, numbers, . + - only")
+def new_project(ctx: Ctx, first_repo: str | None) -> dict:
+    if ctx.yes and not first_repo:
+        raise StepError("With --yes, name the repository for a new project:\n"
+                        "  uv run agentsetup.py --yes project owner/repo")
+    heading("New project")
+    console.print("  A project is one sandbox and one or more repos.\n"
+                  "  These answers are saved in projects/ so a re-run or a rebuild asks nothing.")
+    answer = ask_text(ctx, "GitHub repositories (owner/name, comma separated if several):",
+                      first_repo or f"{ctx.login}/",
+                      validate=lambda v: check_repos(parse_repos(v)) or True)
+    repos = parse_repos(answer)
+    problem = check_repos(repos)
+    if problem:
+        raise StepError(problem)
+    short = re.sub(r"[^A-Za-z0-9]+", "-", repos[0].split("/", 1)[1]).strip("-")[:63].strip("-")
+    name = ask_text(ctx, "Project name (also the sandbox's name):", short,
+                    validate=lambda v: check_name(v.strip()) or True)
+    problem = check_name(name)
+    if problem:
+        raise StepError(f"Project name: {problem}.")
+    if project_file(name).exists():
+        raise StepError(f"A project named {name} already exists. Pick it from the list, or use another name.")
+    linear = ask_text(ctx, "Link to the project in Linear (blank to add later):", "",
+                      validate=lambda v: (not v.strip() or v.strip().startswith("https://linear.app/"))
+                      or "A link that starts with https://linear.app/, or blank")
     cpus = ask_text(ctx, "CPU cores for the sandbox:", str(DEFAULTS["cpus"]),
                     validate=lambda v: v.strip().isdigit() or "A whole number")
     memory = ask_text(ctx, "Memory for the sandbox (for example 16g):", DEFAULTS["memory"],
@@ -812,8 +592,9 @@ def new_project(ctx: Ctx, repo: str) -> dict:
     agent_name = ask_text(ctx, "Name the agent's commits are made under:", f"{name}-agent")
     allow = ask_text(ctx, "Extra hosts the sandbox may reach (comma separated, blank for none):", "")
     cfg = {
-        "repo": repo,
         "name": name,
+        "repos": repos,
+        "linear_project": linear,
         "agent": DEFAULTS["agent"],
         "cpus": int(cpus),
         "memory": memory,
@@ -824,140 +605,132 @@ def new_project(ctx: Ctx, repo: str) -> dict:
         "network_allow": [h.strip() for h in allow.split(",") if h.strip()],
         "progress": {},
     }
-    save_project(ctx, cfg)
-    return cfg
+    return cfg          # saved by cmd_project once every repo has been reached
 
 
-# ----- GitHub steps ----------------------------------------------------------
+# ----- GitHub steps, once per repo -------------------------------------------
 
-def step_repo_access(ctx: Ctx, cfg: dict, state: dict):
-    info = rest(ctx, "GET", f"repos/{cfg['repo']}")
+def step_repo_access(ctx: Ctx, repo: str, state: dict):
+    info = rest(ctx, "GET", f"repos/{repo}", missing_ok=True)
+    if info is None:
+        raise StepError(f"GitHub does not show a repository named {repo} to this account.\n"
+                        "Check the spelling, and that gh is signed in as an account that can see it.")
     if not (info.get("permissions") or {}).get("admin"):
-        raise StepError(f"You need admin rights on {cfg['repo']} to add rulesets and secrets.")
-    state["repo"] = {"node_id": info["node_id"], "default_branch": info["default_branch"],
-                     "private": info["private"]}
+        raise StepError(f"You need admin rights on {repo} to add a ruleset.")
+    state[repo] = {"default_branch": info["default_branch"], "private": info["private"]}
     kind = "private" if info["private"] else "public"
     return "done", f"checked: {kind} repository, default branch {info['default_branch']}, you are an admin"
 
 
-def all_labels() -> list[tuple[str, str, str]]:
-    status = [(s["label"], LABEL_COLOR[s["color"]], f"Board status: {s['name']}. {s['description']}")
-              for s in STATUSES if s["label"]]
-    return status + LABELS
-
-
-def step_labels(ctx: Ctx, cfg: dict):
-    wanted = all_labels()
-    have = rest(ctx, "GET", f"repos/{cfg['repo']}/labels?per_page=100")
-    current = {l["name"]: (l["color"].upper(), l.get("description") or "") for l in have}
-    todo = [l for l in wanted if current.get(l[0]) != (l[1].upper(), l[2][:100])]
-    if not todo:
-        return "already", f"{len(wanted)} labels in place"
-    names = ", ".join(l[0] for l in todo)
-    if ctx.dry_run:
-        console.print(f"  [yellow]dry-run[/] would add or update: {escape(names)}")
-        return "dry-run", f"{len(todo)} labels"
-    for name, color, description in todo:
-        sh(ctx, [ctx.gh, "label", "create", name, "--repo", cfg["repo"], "--color", color,
-                 "--description", description[:100], "--force"])
-    console.print(f"  [dim]{escape(names)}[/]")
-    return "done", f"{len(todo)} labels added or updated"
-
-
-def step_ruleset(ctx: Ctx, cfg: dict):
-    existing = rest(ctx, "GET", f"repos/{cfg['repo']}/rulesets")
-    for rs in existing:
-        if rs.get("name") == RULESET_NAME:
-            return "already", "default branch cannot be deleted or force-pushed"
+def step_ruleset(ctx: Ctx, repo: str, kind: str):
+    spec = RULESETS[kind]
+    for rs in rest(ctx, "GET", f"repos/{repo}/rulesets"):
+        if rs.get("name") == spec["name"]:
+            return "already", spec["already"]
     body = {
-        "name": RULESET_NAME,
-        "target": "branch",
+        "name": spec["name"],
+        "target": spec["target"],
         "enforcement": "active",
         "bypass_actors": [],
-        "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
-        "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}],
+        "conditions": {"ref_name": {"include": spec["include"], "exclude": []}},
+        "rules": spec["rules"],
     }
     try:
-        rest(ctx, "POST", f"repos/{cfg['repo']}/rulesets", body, mutate=True)
+        rest(ctx, "POST", f"repos/{repo}/rulesets", body, mutate=True)
     except StepError as exc:
         raise StepError(f"{exc}\nRulesets on private repositories need GitHub Pro. "
                         "If the account is on Pro, check that gh is signed in as the repo owner.") from exc
-    return ("dry-run" if ctx.dry_run else "done"), "default branch protected from deletion and force-push"
+    return ("dry-run" if ctx.dry_run else "done"), spec["done"]
 
 
-Q_REPO_PROJECTS = """
-query($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) { projectsV2(first: 50) { nodes { id } } }
-}
-"""
-
-M_LINK = """
-mutation($project: ID!, $repo: ID!) {
-  linkProjectV2ToRepository(input: {projectId: $project, repositoryId: $repo}) { repository { id } }
-}
-"""
+def template(name: str) -> str:
+    text = (TEMPLATES / name).read_text(encoding="utf-8").replace("\r\n", "\n")
+    return text.replace("__OWNER__", OWNER_NAME)
 
 
-def step_link_board(ctx: Ctx, cfg: dict, state: dict, board: dict):
-    owner, name = cfg["repo"].split("/", 1)
-    data = graphql(ctx, Q_REPO_PROJECTS, {"owner": owner, "name": name})
-    linked = {n["id"] for n in data["repository"]["projectsV2"]["nodes"] if n}
-    if board["id"] in linked:
-        return "already", f"linked to {board['title']}"
-    result = graphql(ctx, M_LINK, {"project": board["id"], "repo": state["repo"]["node_id"]},
-                     mutate=True, what=f"link {cfg['repo']} to {board['title']}")
-    return ("dry-run" if result is None else "done"), "the board now shows on the repo's Projects tab"
+def agreement_section() -> str:
+    return f"{AGREEMENT_START}\n{template('working-agreement.md').strip()}\n{AGREEMENT_END}"
 
 
-def render_templates(cfg: dict, board: dict) -> dict[str, str]:
-    """Return {path in the project repo: file content}."""
-    sync = {
-        "owner": board["owner"],
-        "number": board["number"],
-        "status": {s["label"]: s["name"] for s in STATUSES if s["label"]},
-        "fields": {f["name"]: f["from_labels"] for f in FIELDS if f.get("from_labels")},
-        "onOpen": STATUS_ON_OPEN,
-        "onReopen": STATUS_ON_REOPEN,
-        "onCompleted": STATUS_ON_COMPLETED,
-    }
-    approvals = next(f for f in FIELDS if f["name"] == "Approval")["options"]
-    values = {
-        "__BOARD_CONFIG_JSON__": json.dumps(sync, separators=(",", ":")),
-        "__BOARD_SECRET__": BOARD_SECRET,
-        "__APPROVAL_OPTIONS__": "\n".join(f"        - {name}" for name, _, _ in approvals),
-    }
-    mapping = {
-        "board-sync.yml": ".github/workflows/board-sync.yml",
-        "task.yml": ".github/ISSUE_TEMPLATE/task.yml",
-        "pull_request_template.md": ".github/pull_request_template.md",
-    }
-    out = {}
-    for source, target in mapping.items():
-        text = (TEMPLATES / source).read_text(encoding="utf-8").replace("\r\n", "\n")
-        for key, value in values.items():
-            text = text.replace(key, value)
-        out[target] = text
-    return out
+def replace_block(text: str, start: str, end: str, block: str) -> str | None:
+    """Replace the text from `start` to `end`, markers included. None if absent."""
+    first, last = text.find(start), text.find(end)
+    if first == -1 or last == -1 or last < first:
+        return None
+    return text[:first] + block + text[last + len(end):]
 
 
-def get_file(ctx: Ctx, repo: str, path: str, ref: str) -> tuple[str, str] | None:
+def wanted_agents(current: str | None) -> str:
+    section = agreement_section()
+    if current is None:
+        return ("# AGENTS.md\n\nGuidance for AI agents working in this repository.\n\n"
+                f"{section}\n")
+    replaced = replace_block(current, AGREEMENT_START, AGREEMENT_END, section)
+    if replaced is not None:
+        return replaced
+    return current.rstrip("\n") + f"\n\n{section}\n"
+
+
+def wanted_claude(current: str | None) -> str:
+    if current is None:
+        return f"# CLAUDE.md\n\n{POINTER_BLOCK}\n"
+    replaced = replace_block(current, POINTER_START, POINTER_END, POINTER_BLOCK)
+    if replaced is not None:
+        return replaced
+    if re.search(r"(?m)^@AGENTS\.md[ \t]*$", current):
+        return current                      # already imports it its own way
+    lines = current.split("\n")
+    if lines and lines[0].startswith("# "):
+        rest_of_file = "\n".join(lines[1:]).lstrip("\n")
+        return f"{lines[0]}\n\n{POINTER_BLOCK}\n\n{rest_of_file}"
+    return f"{POINTER_BLOCK}\n\n{current}"
+
+
+def wanted_pr_template(current: str | None) -> str | None:
+    """None means: the repo has its own template, leave it alone."""
+    ours = template("pull_request_template.md")
+    if current is None or PR_TEMPLATE_MARK in current:
+        return ours
+    return None
+
+
+@dataclass
+class RepoFile:
+    sha: str
+    text: str          # with \n line endings
+    crlf: bool         # the file on GitHub uses \r\n
+
+
+def get_file(ctx: Ctx, repo: str, path: str, ref: str) -> RepoFile | None:
     info = rest(ctx, "GET", f"repos/{repo}/contents/{path}?ref={ref}", missing_ok=True)
     if not info or isinstance(info, list):
         return None
-    text = base64.b64decode(info.get("content") or "").decode("utf-8", errors="replace")
-    return info["sha"], text.replace("\r\n", "\n")
+    raw = base64.b64decode(info.get("content") or "").decode("utf-8", errors="replace")
+    return RepoFile(info["sha"], raw.replace("\r\n", "\n"), "\r\n" in raw)
 
 
-def step_repo_files(ctx: Ctx, cfg: dict, state: dict, board: dict):
-    repo, base = cfg["repo"], state["repo"]["default_branch"]
-    files = render_templates(cfg, board)
-    changed = {}
-    for path, text in files.items():
+def repo_file_changes(ctx: Ctx, repo: str, base: str) -> tuple[dict[str, tuple[str, RepoFile | None]], list[str]]:
+    """Return ({path: (new text, current file)}, notes)."""
+    changes, notes = {}, []
+    builders = [(PR_TEMPLATE_PATH, wanted_pr_template), (AGENTS_PATH, wanted_agents),
+                (CLAUDE_PATH, wanted_claude)]
+    for path, build in builders:
         current = get_file(ctx, repo, path, base)
-        if current is None or current[1] != text:
-            changed[path] = (text, current[0] if current else None)
-    if not changed:
-        return "already", "workflow and templates are on the default branch"
+        wanted = build(current.text if current else None)
+        if wanted is None:
+            notes.append(f"{path} is the repo's own and was left alone")
+        elif current is None or wanted != current.text:
+            changes[path] = (wanted, current)
+    return changes, notes
+
+
+def step_repo_files(ctx: Ctx, repo: str, state: dict):
+    base = state[repo]["default_branch"]
+    changes, notes = repo_file_changes(ctx, repo, base)
+    for line in notes:
+        console.print(f"  {escape(line)}")
+    if not changes:
+        return "already", "working agreement and pull request template are on the default branch"
 
     prs = json.loads(sh(ctx, [ctx.gh, "pr", "list", "--repo", repo, "--state", "open",
                               "--json", "url,headRefName"]).stdout or "[]")
@@ -969,117 +742,47 @@ def step_repo_files(ctx: Ctx, cfg: dict, state: dict, board: dict):
             return "pending", f"review and merge {pr['url']}"
 
     branch = BOOTSTRAP_BRANCH_PREFIX + dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    console.print("  Files to add or update: " + ", ".join(changed))
+    listing = ", ".join(f"{path} ({'update' if current else 'new'})" for path, (_, current) in changes.items())
+    console.print(f"  Files: {escape(listing)}")
     if ctx.dry_run:
         console.print(f"  [yellow]dry-run[/] would push them to a new branch {branch} and open a pull request")
-        return "dry-run", f"{len(changed)} files in a pull request"
+        return "dry-run", f"{len(changes)} files in a pull request"
     sha = rest(ctx, "GET", f"repos/{repo}/git/ref/heads/{base}")["object"]["sha"]
     rest(ctx, "POST", f"repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": sha}, mutate=True)
-    for path, (text, old_sha) in changed.items():
-        body = {"message": f"agentsetup: add {path}", "branch": branch,
+    for path, (text, current) in changes.items():
+        if current and current.crlf:
+            text = text.replace("\n", "\r\n")        # keep the file's own line endings
+        body = {"message": f"agentsetup: {'update' if current else 'add'} {path}", "branch": branch,
                 "content": base64.b64encode(text.encode("utf-8")).decode("ascii")}
-        if old_sha:
-            body["sha"] = old_sha
+        if current:
+            body["sha"] = current.sha
         rest(ctx, "PUT", f"repos/{repo}/contents/{path}", body, mutate=True)
+    lines = {
+        PR_TEMPLATE_PATH: "is the pull request template agents fill in.",
+        AGENTS_PATH: "holds the working agreement: how an agent takes a task, opens a draft "
+                     "pull request, asks for review and reports follow-ups. Only the marked section is the wizard's.",
+        CLAUDE_PATH: "points Claude Code at AGENTS.md. Claude Code does not read AGENTS.md by itself.",
+    }
     pr_body = ("Added by the agentsetup wizard.\n\n"
-               "- `.github/workflows/board-sync.yml` mirrors issue labels onto the project board.\n"
-               "- `.github/ISSUE_TEMPLATE/task.yml` is the task template with acceptance criteria.\n"
-               "- `.github/pull_request_template.md` is the pull request checklist.\n\n"
-               f"The workflow needs the `{BOARD_SECRET}` secret, which the wizard sets up next.")
+               + "\n".join(f"- `{path}` {lines[path]}" for path in changes)
+               + "\n\nNothing else in the repo is changed. Text outside the wizard's markers is left as it was.")
     cp = sh(ctx, [ctx.gh, "pr", "create", "--repo", repo, "--base", base, "--head", branch,
-                  "--title", "agentsetup: board sync workflow and templates", "--body", pr_body],
+                  "--title", "agentsetup: working agreement and pull request template", "--body", pr_body],
             mutate=True, display=f"gh pr create --repo {repo} --base {base} --head {branch}")
     url = cp.stdout.strip().splitlines()[-1] if cp.stdout.strip() else "(see the repo's pull requests)"
     console.print(f"  Pull request: {url}")
     note("Read the pull request, then merge it yourself.\n"
-         "The label sync starts working once it is on the default branch.")
+         "Agents see the working agreement once it is on the default branch.")
     if ask_done(ctx, "Have you merged it?"):
         return "done", f"merged {url}"
     return "pending", f"review and merge {url}"
 
 
-def step_board_secret(ctx: Ctx, cfg: dict):
-    secrets = json.loads(sh(ctx, [ctx.gh, "secret", "list", "--repo", cfg["repo"],
-                                  "--json", "name"]).stdout or "[]")
-    if any(s["name"] == BOARD_SECRET for s in secrets):
-        return "already", f"{BOARD_SECRET} is set on the repo"
-    url = "https://github.com/settings/tokens/new?" + urlencode(
-        {"scopes": "project,repo", "description": "agentsetup board sync"})
-    note(f"The label-sync workflow needs a token of its own, stored as the repo secret [bold]{BOARD_SECRET}[/].\n\n"
-         "[bold]What this token can reach:[/] it is a classic token with the [bold]project[/] and [bold]repo[/] scopes,\n"
-         "so it can read and write every repository on your account, not only this one.\n"
-         "GitHub offers nothing narrower for a board that lives on a personal account.\n"
-         "It is stored encrypted in the repo's Actions secrets. The agent's own token cannot\n"
-         "read secrets or change workflow files, so the agent cannot get at it.\n\n"
-         "1. A page opens with the scopes filled in. Pick an expiry (90 days is a fair default).\n"
-         "2. Click Generate token and copy it. Keep a copy in your password manager:\n"
-         "   the same token can be reused for your other project repos.\n"
-         "3. Come back here. gh will ask you to paste it.")
-    if ctx.dry_run:
-        console.print(f"  [yellow]dry-run[/] would open {url}")
-        console.print(f"  [yellow]dry-run[/] would run: gh secret set {BOARD_SECRET} --repo {cfg['repo']}")
-        return "dry-run", "token page, then gh asks for the token"
-    if ctx.yes:
-        return "pending", f"run: gh secret set {BOARD_SECRET} --repo {cfg['repo']}"
-    if not ask_confirm(ctx, "Create the token now?", True):
-        return "pending", f"run later: gh secret set {BOARD_SECRET} --repo {cfg['repo']}"
-    open_url(ctx, url)
-    questionary.press_any_key_to_continue("Press any key once you have copied the token...").ask()
-    sh(ctx, [ctx.gh, "secret", "set", BOARD_SECRET, "--repo", cfg["repo"]], mutate=True, interactive=True)
-    mark(ctx, cfg, "board_token_set", dt.date.today().isoformat())
-    return "done", f"{BOARD_SECRET} stored on the repo"
-
-
-M_ADD_ITEM = """
-mutation($project: ID!, $content: ID!) {
-  addProjectV2ItemById(input: {projectId: $project, contentId: $content}) {
-    item { id fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } }
-  }
-}
-"""
-
-M_SET_SELECT = """
-mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
-  updateProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field,
-    value: {singleSelectOptionId: $option}}) { projectV2Item { id } }
-}
-"""
-
-
-def step_existing_issues(ctx: Ctx, cfg: dict, board: dict):
-    if cfg.get("progress", {}).get("issues_added"):
-        return "already", "open issues were added on an earlier run"
-    items = rest(ctx, "GET", f"repos/{cfg['repo']}/issues?state=open&per_page=100")
-    issues = [i for i in items if "pull_request" not in i]
-    if not issues:
-        mark(ctx, cfg, "issues_added")
-        return "done", "no open issues to add"
-    if not ask_confirm(ctx, f"Add the {len(issues)} open issues to the board as {STATUS_ON_OPEN}?", True):
-        return "skipped", "left off the board"
-    fields, _ = fetch_fields(ctx, board["id"])
-    status = fields["Status"]
-    option = next((o for o in status.get("options") or [] if o["name"] == STATUS_ON_OPEN), None)
-    count = 0
-    for issue in issues:
-        added = graphql(ctx, M_ADD_ITEM, {"project": board["id"], "content": issue["node_id"]},
-                        mutate=True, what=f"add issue #{issue['number']} to the board")
-        if added is None:
-            continue
-        item = added["addProjectV2ItemById"]["item"]
-        if option and not item.get("fieldValueByName"):
-            graphql(ctx, M_SET_SELECT, {"project": board["id"], "item": item["id"],
-                                        "field": status["id"], "option": option["id"]}, mutate=True)
-        count += 1
-    if ctx.dry_run:
-        return "dry-run", f"{len(issues)} issues"
-    mark(ctx, cfg, "issues_added")
-    return "done", f"{count} issues added"
-
-
 # ----- Sandbox steps ---------------------------------------------------------
 
 # Progress that lives inside a sandbox and is lost when it is removed.
-SANDBOX_STATE_KEYS = ["network_allow", "cloned", "claude_login", "ssh_checked", "orca_target", "smoke_test"]
+SANDBOX_STATE_KEYS = ["network_allow", "cloned", "claude_login", "ssh_checked", "orca_target", "e2e_check"]
+MANUAL_KEYS = ["claude_login", "ssh_checked", "orca_target", "linear_ready", "e2e_check"]
 
 
 def sandbox_names(ctx: Ctx) -> set[str]:
@@ -1090,8 +793,9 @@ def sandbox_names(ctx: Ctx) -> set[str]:
 def step_sandbox_create(ctx: Ctx, cfg: dict):
     if cfg["name"] in sandbox_names(ctx):
         return "already", f"sandbox {cfg['name']} exists"
+    # Shown live: the first sandbox downloads an image, which can take minutes.
     sh(ctx, [ctx.sbx, "create", "--name", cfg["name"], "--cpus", str(cfg["cpus"]),
-             "--memory", cfg["memory"], cfg["agent"]], mutate=True)
+             "--memory", cfg["memory"], cfg["agent"]], mutate=True, interactive=True)
     if ctx.dry_run:
         return "dry-run", f"{cfg['name']}: {cfg['cpus']} cores, {cfg['memory']}, no host folders attached"
     # A new sandbox has nothing inside it yet, so forget what an earlier one had.
@@ -1103,9 +807,9 @@ def step_sandbox_create(ctx: Ctx, cfg: dict):
 
 
 def agent_token_url(cfg: dict) -> str:
-    owner = cfg["repo"].split("/", 1)[0]
+    owner = cfg["repos"][0].split("/", 1)[0]
     params = {"name": f"agent-{cfg['name']}"[:40],
-              "description": f"Agent token for {cfg['repo']}. Created with agentsetup.",
+              "description": f"Agent token for project {cfg['name']}. Created with agentsetup.",
               "target_name": owner, "expires_in": str(cfg["token_days"])}
     params.update(AGENT_TOKEN_PERMISSIONS)
     return "https://github.com/settings/personal-access-tokens/new?" + urlencode(params)
@@ -1120,23 +824,35 @@ def token_age(cfg: dict) -> tuple[dt.date, dt.date] | None:
 
 
 def step_agent_token(ctx: Ctx, cfg: dict, force: bool = False):
+    problem = check_repos(cfg["repos"])
+    if problem:
+        raise StepError(problem)
+    progress = cfg.get("progress", {})
     age = token_age(cfg)
     if age and not force:
         made, expires = age
         left = (expires - dt.date.today()).days
-        if left > 14:
+        covered = progress.get("agent_token_repos") or cfg["repos"]
+        if sorted(covered) != sorted(cfg["repos"]):
+            console.print("  [yellow]The project's repos have changed since the token was made.[/] Replacing it now.")
+        elif left > 14:
             return "already", f"set on {made}, expires about {expires} ({left} days left)"
-        console.print(f"  [yellow]The agent token expires about {expires}.[/] Replacing it now.")
+        else:
+            console.print(f"  [yellow]The agent token expires about {expires}.[/] Replacing it now.")
     url = agent_token_url(cfg)
-    note(f"The agent gets its own GitHub token, limited to [bold]{cfg['repo']}[/].\n\n"
+    replacing = bool(age)
+    repos = "\n".join(f"     [bold]{repo}[/]" for repo in cfg["repos"])
+    note("The agent gets its own GitHub token, limited to this project's repos.\n\n"
          "1. A page opens with the name, expiry and permissions filled in.\n"
-         "2. Under [bold]Repository access[/] choose [bold]Only select repositories[/]\n"
-         f"   and pick [bold]{cfg['repo']}[/]. This is the one thing the link cannot fill in.\n"
-         "3. Check the permissions read: Contents, Issues and Pull requests = Read and write.\n"
-         "   Leave Administration, Workflows and Secrets off.\n"
+         "2. Under [bold]Repository access[/] choose [bold]Only select repositories[/] and pick exactly:\n"
+         f"{repos}\n"
+         "   This is the one thing the link cannot fill in.\n"
+         "3. Check the permissions read: Contents and Pull requests = Read and write.\n"
+         "   Leave everything else off, including Issues, Administration, Workflows and Secrets.\n"
          "4. Generate the token and copy it.\n"
          "5. Come back here. sbx will ask you to paste it. The token is held on this computer\n"
-         "   by sbx and is never written into the sandbox or into this repo.")
+         "   by sbx and is never written into the sandbox or into this repo."
+         + ("\n6. If sbx asks whether to replace the token it already holds, answer yes." if replacing else ""))
     command = [ctx.sbx, "secret", "set", "github", "--sandbox", cfg["name"]]
     if ctx.dry_run:
         console.print(f"  [yellow]dry-run[/] would open {url}")
@@ -1149,6 +865,7 @@ def step_agent_token(ctx: Ctx, cfg: dict, force: bool = False):
     open_url(ctx, url)
     questionary.press_any_key_to_continue("Press any key once you have copied the token...").ask()
     sh(ctx, command, mutate=True, interactive=True)
+    cfg.setdefault("progress", {})["agent_token_repos"] = list(cfg["repos"])
     mark(ctx, cfg, "agent_token_set", dt.date.today().isoformat())
     expires = dt.date.today() + dt.timedelta(days=int(cfg["token_days"]))
     return "done", f"stored for sandbox {cfg['name']}; expires about {expires}"
@@ -1168,41 +885,41 @@ def step_network(ctx: Ctx, cfg: dict):
 
 
 def step_clone(ctx: Ctx, cfg: dict):
-    repo_dir = cfg["repo"].split("/", 1)[1]
-    if cfg.get("progress", {}).get("cloned"):
-        return "already", f"{cfg['workspace_dir']}/{repo_dir}"
-    if not cfg.get("progress", {}).get("agent_token_set") and not ctx.dry_run:
+    progress = cfg.get("progress", {})
+    cloned = list(progress.get("cloned") or [])
+    todo = [repo for repo in cfg["repos"] if repo not in cloned]
+    where = cfg["workspace_dir"]
+    if not todo:
+        return "already", ", ".join(f"{where}/{r.split('/', 1)[1]}" for r in cfg["repos"])
+    if not progress.get("agent_token_set") and not ctx.dry_run:
         return "pending", "set the agent token first, then re-run"
-    script = "\n".join([
-        "set -e",
-        f"mkdir -p {shlex.quote(cfg['workspace_dir'])}",
-        f"cd {shlex.quote(cfg['workspace_dir'])}",
-        f"if [ ! -d {shlex.quote(repo_dir)}/.git ]; then gh repo clone {shlex.quote(cfg['repo'])}; fi",
-        f"cd {shlex.quote(repo_dir)}",
-        f"git config --global user.name {shlex.quote(cfg['agent_name'])}",
-        f"git config --global user.email {shlex.quote(cfg['agent_email'])}",
-        "git config --global init.defaultBranch main",
-        "gh auth setup-git >/dev/null 2>&1 || true",
-        "git ls-remote --heads origin >/dev/null",
-        "echo agentsetup-clone-ok",
-    ])
+    script = ["set -e", f"mkdir -p {shlex.quote(where)}",
+              f"git config --global user.name {shlex.quote(cfg['agent_name'])}",
+              f"git config --global user.email {shlex.quote(cfg['agent_email'])}",
+              "git config --global init.defaultBranch main",
+              "gh auth setup-git >/dev/null 2>&1 || true"]
+    for repo in todo:
+        folder = shlex.quote(repo.split("/", 1)[1])
+        script += [f"cd {shlex.quote(where)}",
+                   f"if [ ! -d {folder}/.git ]; then gh repo clone {shlex.quote(repo)} {folder}; fi",
+                   f"git -C {folder} ls-remote --heads origin >/dev/null",
+                   f"echo agentsetup-clone-ok {shlex.quote(repo)}"]
     try:
-        cp = sh(ctx, [ctx.sbx, "exec", cfg["name"], "bash", "-lc", script], mutate=True,
-                display=f"sbx exec {cfg['name']} bash -lc '<clone {cfg['repo']}, set git identity, test access>'")
+        # One line, so no newline has to survive the trip through the Windows command line.
+        cp = sh(ctx, [ctx.sbx, "exec", cfg["name"], "--", "bash", "-lc", "; ".join(script)], mutate=True,
+                display=f"sbx exec {cfg['name']} -- bash -lc '<clone {', '.join(todo)}; set git identity; test access>'")
     except StepError as exc:
-        raise StepError(f"{exc}\nIf this is an access error, the sandbox may not have a working token. "
-                        f"Run: uv run agentsetup.py rotate {cfg['name']}") from exc
+        raise StepError(f"{exc}\nIf this is an access error, the sandbox may not have a working token, or the "
+                        f"token may not cover every repo. Run: uv run agentsetup.py rotate {cfg['name']}") from exc
     if ctx.dry_run:
-        return "dry-run", f"{cfg['workspace_dir']}/{repo_dir}"
-    if "agentsetup-clone-ok" not in cp.stdout:
-        raise StepError("The clone ran but the final access check did not report success.\n" + cp.stdout[-800:])
-    mark(ctx, cfg, "cloned")
-    return "done", f"{cfg['workspace_dir']}/{repo_dir}, commits as {cfg['agent_name']}"
-
-
-def step_ssh(ctx: Ctx, cfg: dict):
-    sh(ctx, [ctx.sbx, "setup", "ssh"], mutate=True)
-    return ("dry-run" if ctx.dry_run else "done"), f"{cfg['name']}.sbx is now an SSH host on this computer"
+        return "dry-run", ", ".join(todo)
+    ok = [repo for repo in todo if f"agentsetup-clone-ok {repo}" in cp.stdout]
+    if ok:
+        mark(ctx, cfg, "cloned", cloned + ok)
+    if len(ok) != len(todo):
+        missing = ", ".join(repo for repo in todo if repo not in ok)
+        raise StepError(f"The clone ran but access was not confirmed for: {missing}\n" + cp.stdout[-800:])
+    return "done", f"{', '.join(todo)} in {where}, commits as {cfg['agent_name']}"
 
 
 def manual_step(ctx: Ctx, cfg: dict, key: str, text: str, pending: str):
@@ -1215,49 +932,42 @@ def manual_step(ctx: Ctx, cfg: dict, key: str, text: str, pending: str):
     return "pending", pending
 
 
-def cmd_project(ctx: Ctx, repo_arg: str | None) -> None:
+def cmd_project(ctx: Ctx, target: str | None) -> None:
     preflight(ctx)
-    board = load_board()
-    if not board:
-        console.print("\n[yellow]No board yet.[/] The board is created once and shared by every project.")
-        if ctx.dry_run:
-            board = {"owner": ctx.login, "user_id": ctx.user_id, "number": 0, "id": "", "url": "",
-                     "title": BOARD_TITLE}
-        elif ask_confirm(ctx, "Create the board now?", True):
-            cmd_board(ctx)
-            board = load_board()
-        if not board:
-            raise StepError("Run `uv run agentsetup.py board` first.")
-    cfg = choose_project(ctx, repo_arg)
+    cfg = choose_project(ctx, target)
+    problem = check_repos(cfg["repos"])
+    if problem:
+        raise StepError(f"projects/{cfg['name']}.toml: {problem}")
     report, state = Report(), {}
-    name, repo = cfg["name"], cfg["repo"]
-    repo_dir = repo.split("/", 1)[1]
+    name, repos, where = cfg["name"], cfg["repos"], cfg["workspace_dir"]
+    folders = [f"{where}/{repo.split('/', 1)[1]}" for repo in repos]
 
-    # GitHub side: works on any computer.
-    run_step(ctx, report, f"Repository {repo}", lambda: step_repo_access(ctx, cfg, state))
-    if "repo" not in state:
+    # GitHub side: works on any computer. Reach every repo before changing any.
+    for repo in repos:
+        run_step(ctx, report, f"Repository {repo}", lambda repo=repo: step_repo_access(ctx, repo, state))
+    if len(state) != len(repos):
         report.show(f"Project {name}")
-        raise StepError("Cannot continue without access to the repository.")
-    run_step(ctx, report, "Labels", lambda: step_labels(ctx, cfg))
-    run_step(ctx, report, "Default-branch protection", lambda: step_ruleset(ctx, cfg))
-    if board["id"]:
-        run_step(ctx, report, "Link repo to the board", lambda: step_link_board(ctx, cfg, state, board))
-    run_step(ctx, report, "Label-sync workflow and templates (pull request)",
-             lambda: step_repo_files(ctx, cfg, state, board))
-    run_step(ctx, report, "Board token for the workflow", lambda: step_board_secret(ctx, cfg))
-    if board["id"]:
-        run_step(ctx, report, "Existing issues", lambda: step_existing_issues(ctx, cfg, board))
+        raise StepError("Nothing was changed. Every repository in the project must be reachable first.")
+    save_project(ctx, cfg)
+    for repo in repos:
+        run_step(ctx, report, f"{repo}: default-branch protection",
+                 lambda repo=repo: step_ruleset(ctx, repo, "branch"))
+        run_step(ctx, report, f"{repo}: tag protection", lambda repo=repo: step_ruleset(ctx, repo, "tag"))
+        run_step(ctx, report, f"{repo}: working agreement and pull request template (pull request)",
+                 lambda repo=repo: step_repo_files(ctx, repo, state))
 
     # Sandbox side: only where sbx is installed.
     if not ctx.sbx:
         report.add("Sandbox steps", "pending", "run this command again on the computer that has sbx")
         report.show(f"Project {name}")
         return
+    machine = load_machine()
+    run_step(ctx, report, "No global GitHub secret", lambda: step_global_github_secret(ctx))
     run_step(ctx, report, "Create the sandbox", lambda: step_sandbox_create(ctx, cfg))
     run_step(ctx, report, "Agent token", lambda: step_agent_token(ctx, cfg))
     run_step(ctx, report, "Extra network access", lambda: step_network(ctx, cfg))
-    run_step(ctx, report, "Clone the repo inside the sandbox", lambda: step_clone(ctx, cfg))
-    run_step(ctx, report, "SSH access to the sandbox", lambda: step_ssh(ctx, cfg))
+    run_step(ctx, report, "Clone the repos inside the sandbox", lambda: step_clone(ctx, cfg))
+    run_step(ctx, report, "SSH access to sandboxes", lambda: step_ssh_setup(ctx, machine))
 
     # Steps only a person can do.
     run_step(ctx, report, "Sign Claude in (by hand)", lambda: manual_step(
@@ -1273,7 +983,8 @@ def cmd_project(ctx: Ctx, repo_arg: str | None) -> None:
         "In a second terminal on this computer:\n\n"
         f"1. Run   [bold]ssh {name}.sbx[/]\n"
         "2. You should land in a shell inside the sandbox. Type [bold]exit[/] to leave.\n\n"
-        "If ssh is not found, install the Windows OpenSSH client and re-run this step.",
+        "If ssh is not found, install the Windows OpenSSH client and re-run this step.\n"
+        f"If the name {name}.sbx is not recognised, run [bold]sbx setup ssh[/] and try again.",
         f"ssh {name}.sbx"))
     run_step(ctx, report, "Add the sandbox to Orca (by hand)", lambda: manual_step(
         ctx, cfg, "orca_target",
@@ -1284,28 +995,46 @@ def cmd_project(ctx: Ctx, repo_arg: str | None) -> None:
         "3. Test, then Save. The first connection is slow while Orca installs its helper.\n"
         "   If it stalls, open the sbx dashboard (run sbx) and approve any blocked request.",
         f"Orca: add SSH target {name}.sbx"))
-    run_step(ctx, report, "First workspace and smoke test (by hand)", lambda: manual_step(
-        ctx, cfg, "smoke_test",
-        "In Orca on this computer:\n\n"
-        f"1. Create a workspace and set Run on to [bold]{name}.sbx[/].\n"
-        f"2. Choose Set project location and browse to [bold]{cfg['workspace_dir']}/{repo_dir}[/].\n"
-        "3. Start a Claude agent and ask:\n"
-        '   "Summarise this repository\'s README. Do not change anything."\n'
-        "4. Confirm it answers from the real files.",
-        "create an Orca workspace on the sandbox and run the smoke test"))
-    run_step(ctx, report, "Remote check from your other computer (by hand)", lambda: manual_step(
-        ctx, cfg, "remote_checked",
-        "This is the one part of the design that has not been proven yet.\n\n"
-        "1. On this computer, in Orca: Settings -> Remote Orca Servers -> Share,\n"
-        "   choose Another device, pick the Tailscale address, Create link.\n"
-        "2. On your other computer, in Orca: Settings -> Remote Orca Servers -> Add Server,\n"
-        "   paste the link.\n"
-        f"3. From there, create a workspace that runs on [bold]{name}.sbx[/] and send it a message.\n\n"
-        "If the sandbox is not offered as a place to run, answer No here and tell Claude:\n"
-        "the remote-access layer needs a different approach, but nothing above is wasted.",
-        "test driving the sandbox from your other computer"))
+    linear = cfg.get("linear_project") or f"(none recorded yet: add linear_project to projects/{name}.toml)"
+    several = ("" if len(repos) == 1 else
+               "4. This project has several repos. A feature that touches more than one is a parent\n"
+               "   issue with one sub-issue per repo. Consider switching on the team's auto-close for\n"
+               "   parent issues, so the parent is Done when its sub-issues are.\n")
+    run_step(ctx, report, "Linear (by hand)", lambda: manual_step(
+        ctx, cfg, "linear_ready",
+        "Tasks for this project live in Linear. In Linear:\n\n"
+        "1. Open the GitHub integration in Linear's settings and check that each of these\n"
+        "   repos is connected:\n"
+        + "\n".join(f"     [bold]{repo}[/]" for repo in repos) + "\n"
+        "   Leave the sync of GitHub issues off. It would make a second copy of every task.\n"
+        f"2. The project exists: {linear}\n"
+        "3. In the team's settings, under Issues, the pull request rules read:\n"
+        "     draft opened = In Progress, opened = In Review, merged = Done.\n"
+        + several +
+        "\nAgents hold no Linear key. An issue moves when its pull request does.",
+        "check the repos, the project and the pull request rules in Linear"))
+    run_step(ctx, report, "End-to-end check (by hand)", lambda: manual_step(
+        ctx, cfg, "e2e_check",
+        "This proves the whole loop once. Several parts of it have never been tried,\n"
+        "so the point is to find out. If a step fails, answer No and note which one.\n\n"
+        "1. In Linear, create a small test issue in this project and set it to [bold]Todo[/].\n"
+        "2. In Orca, find that issue in the task list and create a workspace from it. Set Run on to\n"
+        f"   [bold]{name}.sbx[/] and the project location to [bold]{folders[0]}[/].\n"
+        "3. Ask the agent to make a trivial change, following AGENTS.md.\n"
+        "   It should open a draft pull request. Linear should show [bold]In Progress[/].\n"
+        "4. Ask it to finish. It should have a second agent review the change, write what that\n"
+        "   found into the pull request, and mark it ready. Linear should show [bold]In Review[/].\n"
+        "5. Look at the pull request, then tell the agent it is approved. It should merge it.\n"
+        "   Linear should show [bold]Done[/].\n"
+        "6. Start another task and tell the agent to ask you a question before doing anything.\n"
+        "   Orca should show [bold]Needs You[/] for that workspace.\n"
+        "7. Repeat steps 2 and 6 from your other computer, and check your phone gets the alert.",
+        "run the end-to-end check"))
     report.show(f"Project {name}")
-    console.print(f"\nSaved in projects/{name}.toml. Re-run this command any time; finished steps are skipped.")
+    if ctx.dry_run:
+        console.print("\nDry run: nothing was created, changed or saved.")
+    else:
+        console.print(f"\nSaved in projects/{name}.toml. Re-run this command any time; finished steps are skipped.")
 
 
 # =============================================================================
@@ -1316,40 +1045,28 @@ def cmd_rotate(ctx: Ctx, target: str | None) -> None:
     preflight(ctx)
     cfg = choose_project(ctx, target, allow_new=False)
     report = Report()
-    which = ask_select(ctx, "Which token?", ["Agent token (sandbox)", f"Board token ({BOARD_SECRET})", "Both"],
-                       "Agent token (sandbox)")
-    if which != f"Board token ({BOARD_SECRET})":
-        if ctx.sbx:
-            run_step(ctx, report, "Agent token", lambda: step_agent_token(ctx, cfg, force=True))
-        else:
-            report.add("Agent token", "pending", "run this on the computer that has sbx")
-    if which != "Agent token (sandbox)":
-        def replace_board_token():
-            url = "https://github.com/settings/tokens/new?" + urlencode(
-                {"scopes": "project,repo", "description": "agentsetup board sync"})
-            note("Create a new classic token with the project and repo scopes, copy it,\n"
-                 "then paste it when gh asks. Delete the old token on the same page afterwards.")
-            command = [ctx.gh, "secret", "set", BOARD_SECRET, "--repo", cfg["repo"]]
-            if ctx.dry_run or ctx.yes:
-                console.print(f"  would open {url}\n  would run: {show_cmd(command)}")
-                return ("dry-run" if ctx.dry_run else "pending"), "token page, then gh asks for the token"
-            open_url(ctx, url)
-            questionary.press_any_key_to_continue("Press any key once you have copied the token...").ask()
-            sh(ctx, command, mutate=True, interactive=True)
-            mark(ctx, cfg, "board_token_set", dt.date.today().isoformat())
-            return "done", f"{BOARD_SECRET} replaced on {cfg['repo']}"
-        run_step(ctx, report, "Board token", replace_board_token)
-    report.show(f"Tokens for {cfg['name']}")
+    if ctx.sbx:
+        run_step(ctx, report, "Agent token", lambda: step_agent_token(ctx, cfg, force=True))
+    else:
+        report.add("Agent token", "pending", "run this on the computer that has sbx")
+    report.show(f"Token for {cfg['name']}")
+    console.print("\n  Delete the old token at https://github.com/settings/personal-access-tokens "
+                  "once the new one works.")
 
 
 def cmd_status(ctx: Ctx) -> None:
     preflight(ctx, grant=False)
-    board = load_board()
-    heading("Board")
-    if board:
-        console.print(f"  {board['title']}: {board['url']}")
+    heading("This computer")
+    if ctx.sbx:
+        machine = load_machine()
+        ssh = f"set up on {machine['ssh_setup']}" if machine.get("ssh_setup") else "not set up"
+        paired = "yes" if machine.get("orca_paired") else "not confirmed"
+        console.print(f"  {machine['host']}: sbx {machine.get('sbx_version', 'version not recorded')}, "
+                      f"SSH to sandboxes {ssh}, Orca paired with other devices: {paired}")
+        if not machine.get("ssh_setup"):
+            console.print("  Run: uv run agentsetup.py machine")
     else:
-        console.print("  Not created yet. Run: uv run agentsetup.py board")
+        console.print("  No sbx here, so this computer does not host sandboxes.")
     heading("Projects")
     projects = list_projects()
     if not projects:
@@ -1357,16 +1074,15 @@ def cmd_status(ctx: Ctx) -> None:
         return
     sandboxes = sandbox_names(ctx) if ctx.sbx else set()
     table = Table()
-    for col in ("Project", "Repository", "Sandbox", "Agent token", "By-hand steps left"):
+    for col in ("Project", "Repositories", "Sandbox", "Agent token", "By-hand steps left"):
         table.add_column(col)
-    manual = ["claude_login", "ssh_checked", "orca_target", "smoke_test", "remote_checked"]
     for cfg in projects:
         progress = cfg.get("progress", {})
         age = token_age(cfg)
         token = f"expires about {age[1]}" if age else "not set"
         box = "exists" if cfg["name"] in sandboxes else ("unknown here" if not ctx.sbx else "missing")
-        left = [m for m in manual if not progress.get(m)]
-        table.add_row(cfg["name"], cfg["repo"], box, token, ", ".join(left) or "none")
+        left = [m for m in MANUAL_KEYS if not progress.get(m)]
+        table.add_row(cfg["name"], "\n".join(cfg["repos"]), box, token, ", ".join(left) or "none")
     console.print(table)
 
 
@@ -1377,10 +1093,10 @@ def cmd_status(ctx: Ctx) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="agentsetup.py",
-        description="Wizard that prepares GitHub and a Docker sandbox for an AI-agent project.")
-    parser.add_argument("command", nargs="?", choices=["board", "project", "rotate", "status"],
+        description="Wizard that prepares GitHub repos and a Docker sandbox for an AI-agent project.")
+    parser.add_argument("command", nargs="?", choices=["machine", "project", "rotate", "status"],
                         help="omit to get a menu")
-    parser.add_argument("target", nargs="?", help="owner/repo or a saved project name")
+    parser.add_argument("target", nargs="?", help="a saved project name, or owner/repo")
     parser.add_argument("--dry-run", action="store_true", help="show every change without making it")
     parser.add_argument("--yes", action="store_true",
                         help="accept defaults without asking (by-hand steps stay pending)")
@@ -1393,15 +1109,15 @@ def main() -> int:
     try:
         if not command:
             options = {
-                "Set up or update the board (one-time)": "board",
+                "Set up this computer to host sandboxes (once)": "machine",
                 "Set up or continue a project": "project",
-                "Replace a project's tokens": "rotate",
+                "Replace a project's GitHub token": "rotate",
                 "Show status": "status",
             }
             command = options[ask_select(ctx, "What would you like to do?", list(options),
                                          "Show status" if ctx.yes else None)]
-        if command == "board":
-            cmd_board(ctx)
+        if command == "machine":
+            cmd_machine(ctx)
         elif command == "project":
             cmd_project(ctx, args.target)
         elif command == "rotate":

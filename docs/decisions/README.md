@@ -26,6 +26,23 @@ Rules:
 
 Newest first.
 
+- [2026-12-20-second-agent-review.md](2026-12-20-second-agent-review.md): **before a pull
+  request is marked ready, an agent that did not write it reviews it**, and the pull
+  request records what it found (H). A dispatcher, so agents pick work up themselves, is a
+  to-do for later
+- [2026-12-20-lotus-first-run.md](2026-12-20-lotus-first-run.md): **the lotus-workspace
+  overhaul is the agent's first task and starts from `docs/first-run.md` in that repo**:
+  look and try, agree a plan with H, then carry it out (H). `ootz0rz/lotus` is retired
+- [2026-12-20-tag-protection.md](2026-12-20-tag-protection.md): **a second ruleset stops
+  tags being moved or deleted**, nobody exempt; creating a tag stays allowed (H)
+- [2026-12-20-merge-and-sub-issues.md](2026-12-20-merge-and-sub-issues.md): **an agent
+  merges its own pull request once H approves, and not before; one issue is for one repo**,
+  with a sub-issue per repo for a feature that spans repos (H). Approval is given in the
+  agent's session; nothing on GitHub enforces it
+- [2026-12-20-wizard-revision.md](2026-12-20-wizard-revision.md): **the wizard is rewritten
+  for Linear and Orca**: a project is one sandbox and one or more repos; the working
+  agreement goes into each repo's `AGENTS.md` and `CLAUDE.md` only points to it (H); the
+  first version is kept as commit `70c3771`. Tested offline only
 - [2026-12-20-orca-native-tracker.md](2026-12-20-orca-native-tracker.md): **the tracker
   must be one Orca's task list can read; self-hosting is no longer required. The tracker is
   Linear**, Free plan to start, one team for all projects to begin with (H)

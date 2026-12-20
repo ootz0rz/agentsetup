@@ -1,5 +1,8 @@
 # Protecting a repo from a rogue agent
 
+_Added to on 2026-12-20: tags are protected too. See
+[2026-12-20-tag-protection.md](2026-12-20-tag-protection.md)._
+
 _2026-12-20 · Decided in the setup conversation between H and Claude. Not applied to any repo yet._
 
 ## Context

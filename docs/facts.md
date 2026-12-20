@@ -97,6 +97,9 @@ Entry points: [Using artifacts with issues](https://docs.github.com/en/issues/tr
 | Whether a fine-grained token issued by the owner, with Issues write, can delete an issue | **Not tested** | |
 | Creating, editing and deleting an issue comment needs Issues write **or** Pull requests write. The docs do not say whether Pull requests write is confined to comments on pull requests | Docs ([REST: issue comments](https://docs.github.com/en/rest/issues/comments), copy from 2026-10-21) | 2026-12-20 |
 | Creating, editing and deleting an issue artifact needs Issues write, with no alternative. Reading one needs Issues read or Pull requests read | Docs ([REST: issue artifacts](https://docs.github.com/en/rest/issues/artifacts)) | 2026-12-20 |
+| A ruleset's `target` can be `branch`, `tag` or `push`. Rule types include `creation`, `update` and `deletion`, each letting only exempt actors create, update or delete matching refs, and `non_fast_forward`, which blocks force pushes | Docs ([REST: rules](https://docs.github.com/en/rest/repos/rules)) | 2026-12-20 |
+| `ref_name.include` also accepts `~DEFAULT_BRANCH` and `~ALL`. The page describes `~ALL` as all branches and says nothing about tag rulesets. The wizard's tag ruleset uses it | Docs (same page). On a tag ruleset: **not tested**. Roadmap C37 | 2026-12-20 |
+| Creating a ruleset needs the Administration permission. Listing them needs only Metadata, read. So an agent's token can see the rulesets and cannot change them | Docs (same page) | 2026-12-20 |
 | GitHub has no permission that allows commenting on issues without also allowing edits and deletions | Docs, inferred from the rows above | 2026-12-20 |
 | A fine-grained token cannot be used on a repo where the account is only a collaborator. A second account invited to H's repos would need a classic token | Docs ([Managing your personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)) | 2026-12-20 |
 | A fine-grained token can be limited to one repo and to chosen permissions. Without Administration it cannot delete the repo or change rulesets | Docs (_link not kept_) | 2026-12-20 |
@@ -146,6 +149,8 @@ Read on 2026-12-20. **No workspace has been created and nothing has been tried.*
 | Auto-close skips issues in an unfinished project or an active cycle. When it fires it leaves a history entry and notifies subscribers, and changing the status reopens the issue | Docs ([delete and archive](https://linear.app/docs/delete-archive-issues)) | 2026-12-20 |
 | Archiving is automatic. Archived issues can be restored from the team's archives | Docs (same page) | 2026-12-20 |
 | Linear has two separate status lists: issue statuses, per team, and project statuses, for a project as a whole. H's project statuses: Backlog, Planned, In Progress, In Review, Completed, Canceled. The issue statuses offered in the rules include In Progress, In Review and Done | Seen (H's screenshots) | 2026-12-20 |
+| A team can switch on two automations between a parent issue and its sub-issues. Parent auto-close: when every sub-issue is done, the parent is marked done. Sub-issue auto-close: when the parent is marked done, the remaining sub-issues are too. Status changes made by the Git integration set them off as well | Docs ([parent and sub-issues](https://linear.app/docs/parent-and-sub-issues)) | 2026-12-20 |
+| Whether Orca's task list shows sub-issues, and lets a worktree be made from one | **Not tested**. Roadmap C35 | |
 | Linear's sync of GitHub issues is a separate feature that has to be set up on purpose | Docs (same Linear page) | 2026-12-20 |
 | H's Linear: workspace `hardeepme`, team "AI Agents", project "Lotus Wellness Center Website", GitHub integration connected to `lotus-workspace`. H saw no pull request options when connecting, only the permissions Linear's GitHub app asks for | Seen (H) | 2026-12-20 |
 | Linear does not notify a person about their own activity. An agent working through a person's own API key produces no notifications for that person. People are subscribed to an issue when they create it, are assigned it, comment on it or are mentioned | Report (another user's write-up of hitting this; Linear's inbox description) | 2026-12-20 |
@@ -234,6 +239,25 @@ Entry points: [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) · [`sbx
 | `SANDBOXES_STORAGE_ROOT` was added in `sbx` 0.29.0 and is seen in use on macOS with an external disk. Two daemons with different roots under one user conflict. Nothing found shows it working, or not, on Windows | Report ([sbx-releases issue 972](https://github.com/docker/sbx-releases/issues/972)) + Docs (FAQ) | 2026-12-20 |
 | `sbx diagnose` checks the state directory and its free space. `sbx df` shows what sandboxes use | Docs ([troubleshooting](https://docs.docker.com/ai/sandboxes/troubleshooting/)) | 2026-12-20 |
 | A sandbox's disk sizes are set at creation: `DOCKER_SANDBOXES_ROOT_SIZE` for the root disk and `DOCKER_SANDBOXES_DOCKER_SIZE` for the Docker data disk | Docs (same page) | 2026-12-20 |
+| `sbx create AGENT [PATH...]`: the path is optional. With none there is no host folder in the sandbox. Flags the wizard uses: `--name`, `--cpus` (0 means automatic), `-m/--memory` (default half the host's memory, between 512 MiB and 32 GiB) | Docs ([`sbx create`](https://docs.docker.com/reference/cli/sbx/create/)) | 2026-12-20 |
+| A sandbox name is 2 to 63 letters, numbers, hyphens or periods; each dot-separated part starts and ends with a letter or number; `default` is reserved, and on Windows so are device names such as `con`. The wizard also refuses periods, because the sandbox is reached as `NAME.sbx` | Docs (same page) | 2026-12-20 |
+| `sbx create` prints progress and may take minutes the first time, while an image downloads. The wizard therefore runs it with its output shown, not captured | Docs (progress exists) + reasoning | 2026-12-20 |
+| `sbx ls -q` prints sandbox names only. `sbx ls --json` is the structured form; since 0.48.0 it is a bare list, before that it was wrapped in `{sandboxes: [...]}` | Docs ([`sbx ls`](https://docs.docker.com/reference/cli/sbx/ls/), [CI and headless use](https://docs.docker.com/sandboxes-cli/workflows/automation/)) | 2026-12-20 |
+| `sbx exec [flags] SANDBOX COMMAND [ARG...]`. Docker's own example puts `--` before the command: `sbx exec ci-task -- claude ...`. It starts a stopped sandbox first, returns the command's exit status, and returns 125 for a missing sandbox. The wizard uses `sbx exec NAME -- bash -lc '...'`. The first version left out the `--`, which was never tried | Docs ([`sbx exec`](https://docs.docker.com/reference/cli/sbx/exec/), CI page) | 2026-12-20 |
+| `sbx` writes results to standard output and progress, warnings and errors to standard error | Docs (CI page) | 2026-12-20 |
+| `sbx` 0.48.0 (2026-10-13) changed flags, prompts and structured output across the tool. Scripts are told to read `--format json`, not the human-readable tables. The docs' release notes reach 0.56.0 | Docs (CI page, release notes) | 2026-12-20 |
+| `sbx version` exists. On 0.48.0 it printed `sbx version v0.48.0` followed by a commit id | Docs ([`sbx version`](https://docs.docker.com/reference/cli/sbx/version/)) + Report (a blog's transcript) | 2026-12-20 |
+| `sbx secret set SERVICE` stores a secret for **all** sandboxes unless `--sandbox NAME` is given. It asks for the value at a prompt, or reads it from standard input. `-t` puts it on the command line, which Docker calls less secure. `--force` overwrites an existing entry | Docs ([`sbx secret set`](https://docs.docker.com/reference/cli/sbx/secret/set/), CI page) | 2026-12-20 |
+| A sandbox's own secret takes precedence over a global one. If the sandbox has none, it uses the global one. So a global `github` secret on the desktop would be available to every sandbox that lacks its own token | Docs ([credentials](https://docs.docker.com/sandboxes-cli/configuration/credentials.md)) | 2026-12-20 |
+| Docker's docs suggest `sbx secret set github --command 'gh auth token'`, which makes H's own full `gh` token the global secret. Whether H's desktop has a global GitHub secret | Docs (same page). **Not checked** on H's desktop. Roadmap C32 | 2026-12-20 |
+| A secret set for one sandbox with `--sandbox` takes effect at once, even while that sandbox runs. Docker's pages agree on this | Docs (credentials pages) | 2026-12-20 |
+| For a **global** secret Docker's pages disagree about sandboxes that already exist: some say they get it without a restart, others say only sandboxes created afterwards do. Every page agrees that new sandboxes get it | Docs ([credentials](https://docs.docker.com/ai/sandboxes/security/credentials/), [authenticate tools](https://docs.docker.com/ai/sandboxes/workflows/authentication.md)) | 2026-12-20 |
+| `sbx secret ls` lists scope, type, name and a masked value, one secret per line, with `(global)` as the scope of a global one. The wizard reads this to look for a global `github` line. The layout is meant for people and may change | Docs (same page) | 2026-12-20 |
+| Whether a sandbox's own secret is kept when the sandbox is removed and created again under the same name | **Not tested**. Roadmap C33 | |
+| `sbx policy allow network [--sandbox NAME] HOSTS`: hosts are comma separated. Without `--sandbox` the rule applies to every sandbox | Docs ([`sbx policy allow network`](https://docs.docker.com/reference/cli/sbx/policy/allow/network/)) | 2026-12-20 |
+| `sbx setup ssh` writes an SSH config with the host pattern `*.sbx` and includes it from `~/.ssh/config`. It can be re-run at any time. The whole `sbx setup` command is marked experimental | Docs ([`sbx setup ssh`](https://docs.docker.com/reference/cli/sbx/setup/ssh/)) | 2026-12-20 |
+| `sbx --no-input` makes a command fail instead of asking a question. A confirmation needs a real terminal; piping `y` does not work | Docs (CLI reference, CI page) | 2026-12-20 |
+| The wizard's `sbx` commands, run against real `sbx` on Windows | **Not tested**. Roadmap C13, C31 | |
 | Moving sandbox storage to an NTFS drive on H's desktop, by the variable or by a junction, with H's `sbx` version | **Not tested**. Roadmap C10 | |
 | Whether sandboxes come back by themselves after Windows restarts | **Not tested** | |
 
@@ -251,6 +275,37 @@ Entry points: [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) · [`sbx
 | Orca's Jira source also works with a self-hosted Jira server | Report (issue on Orca's repo) | 2026-12-20 |
 | Orca cannot yet take tasks from any other tracker. A plugin route is proposed in [pull request 26282](https://github.com/stablyai/orca/pull/26282), open since 2026-10-07 with no maintainer reply when read. A request to add It's a Plan as a source also exists | Docs (Orca's repo) | 2026-12-20 |
 | Orca and GitHub's phone app show the new issue status | **Not tested** | |
+| Orca has bots: named, persistent agents on your own machine with a role, memory files and automation rules. A bot is started by a mention or DM in Slack, by "@Orca" plus the bot's name or a `bot:` label on a Linear issue, by a mention on a GitHub issue or pull request, by a CI failure or review request, by mail, calendar or a webhook. It starts a fresh Claude Code or Codex session in a new worktree, watches it, and returns a pull request. Decisions for a person go to a "Needs you" list | Report (an article dated 2026-12-16 on besthub.dev). **Not Orca's own docs. Not tried** | 2026-12-20 |
+| Orca automations: triggers are schedules, connector events, webhooks and manual runs. A run can reuse an existing workspace or make a new worktree per run, on an SSH connection or a paired remote runtime. Runs of one automation are queued while starting; duplicate events are dropped. Results can go back to the originating thread or to a Linear issue comment. A headless runtime can run schedules without the desktop window. Event filters are resolved "through the bot's connected cloud" | Report (a generated summary of Orca's source docs on greptile.com). **Not tried** | 2026-12-20 |
+| What Orca's bots need for Linear and GitHub access, whether events pass through an Orca cloud service, whether H's Orca version has them, and whether a bot can start a worker inside an `sbx` sandbox | **Not checked**. Roadmap C38 | |
+
+## The wizard on H's desktop
+
+From H's two dry runs on 2026-12-20, pasted into the chat. A dry run makes read-only calls
+for real and prints the rest.
+
+| Fact | How we know | Checked |
+|---|---|---|
+| The desktop is named `pcseidon`. `uv run agentsetup.py` works there: uv fetched the script's packages and ran it | Seen | 2026-12-20 |
+| `gh` is at `C:\Program Files\GitHub CLI\gh.EXE`, signed in as `ootz0rz`, and already has the `repo` permission the wizard needs | Seen | 2026-12-20 |
+| `sbx` is at `%LOCALAPPDATA%\DockerSandboxes\bin\sbx.EXE`, version 0.57.0. The wizard read the version from `sbx version` | Seen | 2026-12-20 |
+| The wizard found no global GitHub secret in `sbx`. It decides that by reading `sbx secret ls` for a line with both "global" and "github"; the layout of that list in 0.57.0 has not been looked at by a person | Seen (the wizard's result). Worth one look by H: run `sbx secret ls` and do not paste it | 2026-12-20 |
+| No sandbox named `lotus-workspace` exists: the wizard would create one | Seen | 2026-12-20 |
+| `ootz0rz/lotus-workspace`: private, default branch `main`, H is an admin. It has a `CLAUDE.md`, no `AGENTS.md` and no pull request template, so the wizard's pull request would update one file and add two | Seen | 2026-12-20 |
+| A dry run saved nothing: no `projects/` or `machines/` folder appeared in the repo | Seen (listing afterwards) | 2026-12-20 |
+| H's answers in the dry run: project and sandbox name `lotus-workspace`, 8 cores, 16g, commits as `lotus-workspace-agent`, no extra hosts. Not saved, so they are asked again on the real run | Seen | 2026-12-20 |
+| The paste shows `--dry-run machine` entered a second time with no output under it | Seen. Not explained; most likely cancelled at the prompt | 2026-12-20 |
+| Everything that changes something: the ruleset, the pull request, `sbx create`, `sbx secret set`, `sbx exec`, `sbx setup ssh` | **Not run** | |
+
+## Claude Code
+
+| Fact | How we know | Checked |
+|---|---|---|
+| Claude Code reads `CLAUDE.md`. It does not read `AGENTS.md` | Docs ([memory](https://code.claude.com/docs/en/memory)) | 2026-12-20 |
+| A `CLAUDE.md` can import another file with `@path`, for example `@AGENTS.md`. The imported file is loaded along with it. Anthropic's docs give this as the way to share one set of instructions with other agents, and as the way to use on Windows, where a symlink needs extra rights | Docs (same page) | 2026-12-20 |
+| An import inside backticks or a code block is not followed | Docs (same page) | 2026-12-20 |
+| Imports can nest, five levels deep | Docs (same page) | 2026-12-20 |
+| An agent in a sandbox, in an Orca worktree, loads the working agreement through that import | **Not tested**. Roadmap C34 | |
 
 ## Tailscale
 
@@ -260,7 +315,8 @@ Entry points: [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) · [`sbx
 
 ## The lotus-workspace repo
 
-Read from H's local clone on 2026-12-20. Nothing was changed.
+Read from H's local clone on 2026-12-20. One file was added that day at H's request
+(`docs/first-run.md`); nothing else was changed.
 
 | Fact | How we know |
 |---|---|
@@ -270,4 +326,14 @@ Read from H's local clone on 2026-12-20. Nothing was changed.
 | `.claude/settings.json` enables the `superpowers` plugin. `.claude/agents/` holds 12 role files | Seen |
 | `lotusdocker/` is the old sandbox: one container with Apache, PHP 8.3, MySQL, wp-cli, Playwright and Claude Code; the site on `localhost:4040` | Seen |
 | The `origin` remote uses SSH. The old agent committed as `lotus-agent <agent@sandbox.local>` | Seen |
+| The live site is deployed from tags, never from `main`: on the Hostinger server H runs `git fetch --tags` and checks out a `vX.Y.Z` tag in a clone of `lotus-workspace`, and the theme is served from that clone. Nothing deploys by itself; a push-to-deploy Action is mentioned as a later idea and the repo has no `.github` folder. Latest tag `v0.18.1` | Seen (`docs/deploy-hostinger.md`, `git tag`) |
+| So a merge to `main` does not reach the live site. A tag that is moved or re-created would, the next time H checks it out | Reasoning from the row above |
+| `docs/phase-workflow.md` says "Commit directly on `main` — we don't use feature branches", and has agents push and H carry work across with `sandbox pull`. Both are at odds with the working agreement | Seen |
+| Files outside `docs/phases/` and `docs/retros/` that describe the old way of working: `CLAUDE.md`, `README.md`, `docs/phase-workflow.md`, `docs/content/README.md`, `docs/deploy-hostinger.md`, `lotusdocker/README.md`, `lotusdocker/CLAUDE.workspace.md`. Nine files inside those two history folders mention it too, and are not to be edited | Seen (a search for the old terms) |
+| The old sandbox is one container, not Docker inside Docker: Ubuntu 22.04 with Apache, PHP, MySQL under supervisord, the repo cloned to `/workspace` over SSH with a deploy key, and the theme folder symlinked into WordPress. Its launcher, `lotusdocker/sandbox.py`, runs on the host | Seen |
+| `.claude/settings.json` also allows the `simplify` and `artifact-design` skills, which the phase workflow uses | Seen |
+| The roadmap's phase 19 (email authentication, Wix decommission) is open. Product work continues alongside any overhaul | Seen (`git log`) |
+| `ootz0rz/lotus`, the former parent repo, is retired for good | H, 2026-12-20 |
+| `docs/first-run.md` was added to H's clone on 2026-12-20 as commit `552321b`, not pushed. Until then nothing in the lotus folders had been changed from here | Seen (`git log`, `git status`) |
+| Seen from the Linux helper shell, 177 files in the clone show as modified. H's Windows git checks files out with Windows line endings and the helper shell does not convert them. Nothing was staged before the commit and one file was committed | Seen |
 | `docs/` holds 20 files in `phases/` (frozen plans, one addendum, two hand-off notes), 27 dated retros, 6 SEO log entries, 11 page content docs, a 35 KB design bible and a deploy runbook. The largest retro is 88 KB | Seen |

@@ -17,15 +17,17 @@ here has run yet. What has and has not been checked is in [facts.md](facts.md).
 MacBook (Orca) ───┐
                   ├── Tailscale ──► Windows desktop, always on
 Android phone ────┘                   │
-                                      ├── sbx sandbox: lotus-workspace
-                                      │     its own clone of the repo, Claude Code,
+                                      ├── sbx sandbox: first project (lotus-workspace)
+                                      │     its own clones of the project's repos, Claude Code,
                                       │     its own Docker daemon, no host folders
                                       ├── sbx sandbox: next project
                                       └── ...
 
 github.com, H's personal account
-  one private repo per project: code, branches, pull requests, issues
+  one or more private repos per project: code, branches, pull requests
   agentsetup (this repo): no agent can reach it
+
+linear.app: the tasks. Agents hold no key to it
 ```
 
 ## 1. Where agents run. Settled
@@ -52,6 +54,11 @@ github.com, H's personal account
   requests through a proxy, so the token is not inside the sandbox.
 - The wizard never reads or stores a token. No token is ever pasted into a chat.
 - `agentsetup` is outside every agent token's reach.
+- `sbx` must hold no **global** GitHub secret on the desktop. A sandbox that has no token
+  of its own falls back to the global one, which would hand an agent whatever that token
+  reaches. Found in Docker's docs on 2026-12-20 ([facts](facts.md#docker-sandboxes-sbx)).
+  The wizard checks for one in `machine` and before creating a sandbox, reports it, and
+  leaves removing it to H. Whether H's desktop has one is not known (roadmap C32).
 
 **Open point: on GitHub the agent is H.** The token belongs to H's account, so every issue
 comment, status change and pull request the agent makes is recorded as H. Commits carry the
@@ -69,11 +76,18 @@ Commits and pull requests landing unreviewed is acceptable.
 |---|---|
 | Token limited to one repo, no Administration | Deleting the repo, changing its rules, touching other repos |
 | Ruleset on the default branch: no deletion, no force push, nobody exempt | Rewriting or deleting `main` |
+| Ruleset on all tags: no update, no deletion, nobody exempt. Added 2026-12-20 on H's yes ([decision](decisions/2026-12-20-tag-protection.md)) | Moving or deleting a release tag. For a repo that goes live from a tag, that is the live site |
 | A nightly `git pull --ff-only` into the Windows clone | Loss of history even if GitHub's copy is damaged. A rewritten `main` makes the pull fail, which is also the alarm |
 
 Not covered:
 
 - **Branches other than the default.** An agent can delete or force-push them.
+- **New tags.** An agent's token can still create a tag. Blocking that would block H too,
+  since the agent works under his account. H deploys `lotus-workspace` by checking out a
+  tag he chose, so a tag he did not make is not served unless he checks it out.
+- **Merging without approval.** An agent may merge once H approves (section 7). Nothing on
+  GitHub holds it to that. H accepted unreviewed commits landing when the protection was
+  designed; history on the default branch stays intact either way.
 - **Everything that is not git.** Tasks live in Linear (section 5). What protects them there
   is different: an agent holds no Linear key, or one that cannot change or delete, and a
   deleted issue can be restored for 30 days. There is no copy on H's disk unless one is
@@ -127,7 +141,7 @@ feature can span both.
 |---|---|
 | A project's tasks | One Linear project per product, inside the one team |
 | Which repo a task is for | A label, used only in projects with more than one repo |
-| A feature that spans repos | A parent issue with one sub-issue per repo. Each sub-issue is one agent task, one worktree and one pull request, in one repo |
+| A feature that spans repos | **Agreed by H, 2026-12-20** ("One PR per repo makes sense to me too. But maybe a different issue in Linear, sub issues per repo?"). A parent issue with one sub-issue per repo. Each sub-issue is one agent task, one worktree and one pull request, in one repo. So one issue never has two pull requests. Linear can mark the parent Done when all its sub-issues are; that setting is off on H's team |
 | H's own key, in Orca on the Mac | Read and Write, not Admin, limited to the team. One key per place, so each can be revoked alone |
 | Stages | The team's statuses, defined once and shared by every project |
 | H's view across projects | The team's board and views, in Linear or in Orca's task list |
@@ -253,46 +267,67 @@ rebuild a project's sandbox from its project file.
 
 ## 7. The wizard
 
-`agentsetup.py` is a single-file script run with `uv run`. The version in the repo was
-tested only against stand-ins for `gh` and `sbx`. It has never touched real GitHub, real
-`sbx`, or Windows, and its tracking parts implement a design H rejected.
+`agentsetup.py` is a single-file script run with `uv run`. It was revised on 2026-12-20 to
+the outline below, after H's go ("Commit as is, then start changes"). The first version is
+commit `70c3771`; its tracking parts implemented a design H rejected.
+
+**State:** tested against stand-ins for `gh` and `sbx` on Linux, and run once on H's
+desktop as a dry run (below). No step that changes GitHub or `sbx` has run for real
+(roadmap C13). Why and what was tested:
+[decision record](decisions/2026-12-20-wizard-revision.md).
 
 ### Revised outline
 
-_Proposed 2026-12-20. Not agreed. No code has been changed._
+_Proposed and agreed 2026-12-20. Built the same day._
 
 **Commands**
 
 | Command | When | What |
 |---|---|---|
-| `machine` (new) | Once per computer that hosts sandboxes | Checks tools. Runs `sbx setup ssh`. Moving sandbox storage is left out for now (section 6) |
-| `project` | Once per project | A sandbox and one or more repos. Steps below |
+| `machine` | Once per computer that hosts sandboxes | Checks the `sbx` version. Checks `sbx` holds no global GitHub secret. Runs `sbx setup ssh`. Guides pairing Orca on the other devices. Moving sandbox storage is left out for now (section 6) |
+| `project` | Once per project, and again whenever something changes | A sandbox and one or more repos. Steps below |
 | `rotate` | When a token nears expiry | Replaces a project's GitHub token |
-| `status` | Any time | Tools, projects, token expiry |
-| `board` | — | Removed. Tasks live in Linear |
+| `status` | Any time | Tools, this computer, projects, token expiry, by-hand steps left |
 
 **`project`, step by step**
 
 | # | Step | Done by | Against the first version |
 |---|---|---|---|
 | 1 | Project details: name, repos, Linear project link, sandbox size | Wizard asks, saves to the project file | Now one or more repos, and the Linear link |
-| 2 | Each repo: confirm admin rights, add the ruleset on the default branch | Wizard | Kept |
-| 3 | Each repo: a pull request adding the pull request template and the agent working agreement | Wizard opens it, H merges | No workflow file, no issue form, no labels |
-| 4 | Create the sandbox, with no host folders | Wizard | Kept |
-| 5 | The agent's GitHub token: the project's repos only, Contents and Pull requests | H creates it and pastes it into `sbx` | Issues dropped. One token covers all the project's repos |
-| 6 | Network allowances from the project file | Wizard | Kept |
-| 7 | Clone each repo inside the sandbox, set the git identity, check access | Wizard | Now several repos |
-| 8 | Claude sign-in in the sandbox | H, guided | Kept |
-| 9 | Add the sandbox to Orca as an SSH target | H, guided | Kept |
-| 10 | Linear: the repo is in Linear's GitHub integration, and the Linear project exists | H, guided | New |
-| 11 | End-to-end check: a Linear issue, a worktree from it in Orca, a draft pull request (In Progress), marked ready (In Review), merged (Done); and the agent asks a question, which shows as "Needs You" on the Mac and the phone | H, guided | New |
+| 2 | Every repo: confirm it exists and H is an admin. Nothing is changed until all pass | Wizard | Now checked for all repos first |
+| 3 | Each repo: add two rulesets, one on the default branch and one on tags | Wizard | The tag ruleset is new |
+| 4 | Each repo: a pull request adding the working agreement to `AGENTS.md`, a pointer in `CLAUDE.md`, and the pull request template | Wizard opens it, H merges | No workflow file, no issue form, no labels |
+| 5 | Check `sbx` holds no global GitHub secret | Wizard, read-only | New |
+| 6 | Create the sandbox, with no host folders | Wizard | Kept |
+| 7 | The agent's GitHub token: the project's repos only, Contents and Pull requests | H creates it and pastes it into `sbx` | Issues dropped. One token covers all the project's repos |
+| 8 | Network allowances from the project file | Wizard | Kept |
+| 9 | Clone each repo inside the sandbox, set the git identity, check access | Wizard | Now several repos |
+| 10 | Claude sign-in in the sandbox; an SSH check | H, guided | Kept |
+| 11 | Add the sandbox to Orca as an SSH target | H, guided | Kept |
+| 12 | Linear: each repo is in Linear's GitHub integration, the Linear project exists, the pull request rules are as agreed | H, guided | New |
+| 13 | End-to-end check: a Linear issue, a worktree from it in Orca, a draft pull request (In Progress), marked ready (In Review), approved by H in the session and merged by the agent (Done); and the agent asks a question, which shows as "Needs You" on the Mac and the phone | H, guided | New |
 
 Removed from the first version: the `board` command, status labels, the board-sync
 workflow, the `BOARD_TOKEN` step, the GitHub issue form, linking the repo to a board, and
-adding issues to a board.
+adding issues to a board. `gh` now needs only the `repo` permission.
 
-**The agent working agreement** that step 3 adds to each repo. A short file the agent
-reads:
+**What the pull request in step 4 does to a repo**
+
+| File | Rule |
+|---|---|
+| `AGENTS.md` | The working agreement goes in as one section between two marker comments. If the file is missing it is created. Text outside the markers is never touched |
+| `CLAUDE.md` | A short block between markers: one sentence pointing to `AGENTS.md`, and the line `@AGENTS.md`. If the file is missing it is created with only that. Text outside the markers is never touched. A file that already imports `AGENTS.md` is left alone |
+| `.github/pull_request_template.md` | Added. A template the repo already has, without the wizard's marker, is left alone |
+
+H, 2026-12-20: "agents.md is where it all goes, claude.md is just a pointer". Claude Code
+reads `CLAUDE.md` and not `AGENTS.md`, so the pointer has to be an import (`@AGENTS.md`),
+not only a link ([facts](facts.md#claude-code)). A file keeps its own line endings.
+
+The wizard does not move a repo's existing `CLAUDE.md` text into `AGENTS.md`. For
+`lotus-workspace` that is part of the first agent task, which starts from
+`docs/first-run.md` in that repo (roadmap phase 9).
+
+**The agent working agreement**, in `templates/working-agreement.md`:
 
 - Your task is the Linear issue Orca gives you. You have no access to Linear.
 - Put the issue id in your branch name.
@@ -301,19 +336,86 @@ reads:
 - Keep issue ids out of commit messages.
 - If you need a decision, stop and ask. Orca will flag it.
 - List follow-up work in the pull request description. H turns it into issues.
+- **Merge once H approves, and not before** (H, 2026-12-20: "once approved we'll allow
+  them to merge. I want to be overseeing, but not dealing with all the minutae").
+- **One issue is for one repo.** A feature that touches several repos is a parent issue
+  with a sub-issue per repo; an agent that finds it needs a change elsewhere asks or lists
+  it as follow-up.
+- **A second agent reviews before H does** (H, 2026-12-20: "I want the second agent
+  review"). Before a pull request is marked ready, an agent that did not write the change
+  checks it, starting fresh, and the pull request records what it found. So "ready" means
+  the agents have finished ([decision](decisions/2026-12-20-second-agent-review.md)).
+
+How approval works, and its limit
+([decision](decisions/2026-12-20-merge-and-sub-issues.md)):
+
+- H approves by saying so in the agent's session, from Orca on any device. GitHub's own
+  Approve button is not available: the agent opens pull requests as H, and GitHub does not
+  let an account approve its own pull request.
+- For the same reason a rule that requires an approval before merging cannot be switched
+  on. The agreement is what holds the agent to "not before". If agents get their own
+  GitHub identity (roadmap H7), H could approve on GitHub and a ruleset could require it.
+- Approval covers the pull request as it stood. A push afterwards means asking again. This
+  line was added with the change and is H's to drop.
 
 **Settled by H on 2026-12-20:** one sandbox holds all of a project's repos; the Issues
-permission is dropped; storage stays in the default location for now.
+permission is dropped; storage stays in the default location for now; the working agreement
+lives in `AGENTS.md` and `CLAUDE.md` only points to it; agents merge after approval; one
+issue per repo, with sub-issues for a feature that spans repos.
+
+**First real run, 2026-12-20:** H ran `--dry-run machine` and `--dry-run project` on the
+desktop. Every read-only call worked on Windows against real GitHub and `sbx` 0.57.0. No
+step that changes anything has run yet ([facts](facts.md#the-wizard-on-hs-desktop)).
 
 **Open points**
 
-- H has not yet said go on changing the code.
 - Whether the sandbox needs a Linear connection of its own for Orca to link a worktree to
-  an issue (C22). The outline assumes not. The end-to-end check in step 11 will show.
-- Where the working agreement lives. Proposed: `AGENTS.md` at the repo root, with one line
-  in `CLAUDE.md` pointing to it where a `CLAUDE.md` exists.
+  an issue (C22). The wizard assumes not. The end-to-end check in step 13 will show.
+- Whether a sandbox's own GitHub token survives removing and re-creating the sandbox
+  (C33). The wizard assumes it does, and says what to run if the clone is refused.
+- The rest of what has not been tried is listed in the roadmap's check list (C13, C31–C34).
 
-## 8. Repos outside GitHub. Deferred
+## 8. Toward agents that pick up work themselves. Open
+
+H described where he wants this to end up on 2026-12-20
+([project.md](project.md#the-workflow-h-wants-to-end-up-with)): he defines a feature, tasks
+get created by him or an agent, agents pick them up, ask when they need him, review each
+other's work, tell him when something is ready, merge when he accepts, and take other work
+while they wait.
+
+Set against what is built:
+
+| Step in H's description | Today | What is missing |
+|---|---|---|
+| H defines a feature, sometimes with an AI | Works. Any agent session can help plan | — |
+| "it or I then create a set of tasks" | H creates them. An agent lists follow-ups in its pull request | Agents hold no Linear key, by an earlier decision made as a starting point. Creating issues needs a key limited to read, create issues and create comments (C22, C23) |
+| "picked up by AI agents" | H starts each task from Orca: pick the issue, make a worktree | A dispatcher. Nothing starts an agent when an issue appears |
+| "They ask me questions as needed" | Works: Orca's "Needs You" (not yet seen from a sandbox, C28) | — |
+| "implement, test" | Works, within what each repo can verify. `lotus-workspace` has no tests, only a render check | Per repo |
+| "review each others work" | **In the working agreement since 2026-12-20:** a second agent reviews before a pull request is marked ready, and the result is written into the pull request | Not yet seen working (C39). The reviewer is the same model as the author until a second kind of agent is added. All agents are H on GitHub, so a review is a note, never an approval |
+| "tell me when it's finally ready" | Marking the pull request ready sets In Review in Linear; Orca notifies when an agent stops | — |
+| "I accept, and they merge and move on" | Works as agreed today: H says so in the session, the agent merges | "In the session" assumes H goes to that session. With a dispatcher, accepting should be something an agent can see without that |
+| "they might pull from other backlog items" | H can start more tasks at once, each in its own worktree | The dispatcher again. Also a per-repo limit: one dev environment may not serve several worktrees at once |
+
+So the path of one task is covered end to end. What is not covered is everything that
+happens without H starting it: creating tasks, picking them up, and reviewing.
+
+**A lead, not yet checked.** Orca appears to have added bots and automations in the week
+of 2026-12-16: a named bot is started by a mention or a `bot:` label on a Linear issue, by
+a GitHub mention, or on a schedule; it starts a fresh Claude Code session in a new
+worktree, can run on an SSH target, returns a pull request, and puts decisions on a "Needs
+you" list. That is the missing dispatcher, inside the tools already chosen. Everything in
+this paragraph comes from a third-party article and a generated summary of Orca's source,
+not from Orca's own docs and not from trying it ([facts](facts.md#orca)). What it needs in
+the way of Linear and GitHub access, and whether event triggers pass through an Orca cloud
+service, are unknown.
+
+**Agreed by H, 2026-12-20:** review by a second agent goes in now. The dispatcher is a
+to-do for later ("Dispatcher well add as a to-do item for later"). So the first project is
+finished as built, with H starting each task from Orca, and trying Orca's bots waits for
+roadmap phase 12.
+
+## 9. Repos outside GitHub. Deferred
 
 H: "There will be non github repos at some point but we can deal with those in the future."
 

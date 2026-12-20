@@ -1,9 +1,16 @@
 # agentsetup
 
-A wizard that prepares a GitHub repository and a Docker sandbox for work by AI
-coding agents, and walks you through the few steps only a person can do.
+A wizard that prepares GitHub repositories and a Docker sandbox for work by AI coding
+agents, and walks you through the steps only a person can do.
+
+Tasks live in Linear. Agents are started from Orca. The wizard touches neither: it sets up
+GitHub and the sandbox, then guides you through the Orca and Linear steps by hand.
 
 It is safe to re-run. Every step first checks what already exists and skips it.
+
+> **Not yet run for real.** As of 2026-12-20 the wizard has been tested only against
+> stand-in `gh` and `sbx` programs on Linux. It has not touched GitHub, a real sandbox, or
+> Windows. Start with `--dry-run`.
 
 ## What you need
 
@@ -11,106 +18,138 @@ It is safe to re-run. Every step first checks what already exists and skips it.
 |---|---|---|
 | [uv](https://docs.astral.sh/uv/) | every computer you run this on | runs the script in its own environment |
 | [GitHub CLI](https://cli.github.com) (`gh`), signed in | every computer you run this on | all GitHub changes go through it |
-| Docker Sandboxes (`sbx`), signed in | the computer that hosts the sandboxes | sandbox steps |
+| Docker Sandboxes (`sbx`) 0.42.0 or later, signed in | the computer that hosts the sandboxes | sandbox steps |
 
-On a computer without `sbx` the wizard does the GitHub steps and tells you to
-finish on the one that has it.
+On a computer without `sbx` the wizard does the GitHub steps and tells you to finish on the
+one that has it.
 
 ## Commands
 
 ```
 uv run agentsetup.py             menu
-uv run agentsetup.py board       one-time: create the "Engineering HQ" project board
-uv run agentsetup.py project     per project: GitHub, sandbox, guided by-hand steps
-uv run agentsetup.py rotate      replace a project's tokens
+uv run agentsetup.py machine     once per computer that hosts sandboxes
+uv run agentsetup.py project     per project: repos, sandbox, guided by-hand steps
+uv run agentsetup.py rotate      replace a project's GitHub token
 uv run agentsetup.py status      check tools and list projects
 ```
 
-Add `--dry-run` to any command to see every change without making it.
+Add `--dry-run` to any command to see every change without making it. Add `--yes` to accept
+the defaults without being asked; by-hand steps stay pending.
 
 ## What each command changes
 
-**board** (your GitHub account, once)
+**machine** (the computer that hosts sandboxes, once)
 
-- Creates the project board and its Status column, custom fields and views.
-- Saves the board's number and URL in `board.toml`.
+1. Checks the `sbx` version.
+2. Checks that `sbx` holds no global GitHub secret. A sandbox with no token of its own
+   would use it. The wizard reports it and leaves removing it to you.
+3. Runs `sbx setup ssh`, so each sandbox is reachable as `NAME.sbx` from this computer.
+4. Guides pairing Orca on your other devices with this computer.
 
-**project** (one repository)
+Sandbox disks stay in `sbx`'s default location. Moving them is not handled yet.
 
-1. Checks you are an admin of the repo.
-2. Adds the labels.
-3. Adds a ruleset so the default branch cannot be deleted or force-pushed.
-4. Links the repo to the board.
-5. Opens a pull request adding the label-sync workflow, an issue template and
-   a pull request template. You review and merge it.
-6. Walks you through creating the board token and stores it as a repo secret.
-7. Offers to add the repo's open issues to the board.
-8. Creates the sandbox with no host folders attached.
-9. Walks you through creating the agent's token and hands it to `sbx`.
-10. Applies any extra network allowances from the project file.
-11. Clones the repo inside the sandbox and sets the agent's git identity.
-12. Enables SSH access to the sandbox.
-13. Guides the by-hand steps: Claude sign-in, SSH check, adding the sandbox to
-    Orca, a smoke test, and the remote check from your other computer.
+**project** (one sandbox and one or more repositories)
 
-Your answers are saved in `projects/<name>.toml`, along with which steps are
-finished, so rebuilding a sandbox is the same one command.
+A project is not a repository. It has at least one, and may have several, for example a
+backend and a frontend. One sandbox holds all of them and one token covers exactly them.
 
-## How the board works
+1. Asks for the repositories, a name, the link to the project in Linear, and the sandbox
+   size. Checks you are an admin of every repository before changing anything.
+2. For each repository, adds two rulesets: the default branch cannot be deleted or
+   force-pushed, and existing tags cannot be moved or deleted. Nobody is exempt, you
+   included, because an agent works under your account. New tags can still be created.
+   To move or delete a tag yourself, switch the tag ruleset off in the repository's
+   settings first.
+3. For each repository, opens a pull request that adds the files listed under
+   [What lands in each repository](#what-lands-in-each-repository). You review and merge it.
+4. Creates the sandbox with no host folders attached.
+5. Walks you through creating the agent's token and hands it to `sbx`.
+6. Applies any extra network allowances from the project file.
+7. Clones each repository inside the sandbox and sets the agent's git identity.
+8. Guides the by-hand steps: Claude sign-in, an SSH check, adding the sandbox to Orca,
+   the Linear checks, and an end-to-end check.
 
-Agents cannot reach a board that lives on a personal account, so they move a
-card by putting a status label on the issue. The label-sync workflow copies it
-onto the board and removes the previous status label.
+Your answers are saved in `projects/<name>.toml`, along with which steps are finished, so
+rebuilding a sandbox is the same one command. To add a repository to a project later, add
+it to `repos` in that file and re-run: the wizard protects it, opens its pull request,
+replaces the token so it covers the new repository, and clones it.
 
-| Status | Label an agent sets | Whose move |
-|---|---|---|
-| Backlog | `status:backlog` | parked |
-| Discovery | `status:discovery` | agent |
-| Planning | `status:planning` | agent |
-| Ready | none: set on the board | queued; only you can set it |
-| In Progress | `status:in-progress` | agent |
-| Blocked | `status:blocked` | you |
-| Needs Human Decision | `status:needs-human` | you |
-| PR Review | `status:pr-review` | you |
-| QA / Verification | `status:qa` | agent |
-| Done | none: set when the issue closes as completed | finished |
-| Cancelled | none: set on the board | only you can set it |
+**rotate** replaces a project's token. **status** shows the tools, each project's sandbox,
+when its token expires, and the by-hand steps still open.
 
-The sync is one-way. If you move a card on the board, the issue keeps its old
-status label until an agent sets the next one.
+## What lands in each repository
 
-The whole schema (statuses, fields, labels, views, defaults) is the CONFIG block
-at the top of `agentsetup.py`. Edit it and re-run `board`. Existing options keep
-their identity and nothing already on the board is removed.
+All through one pull request. Nothing is written to the default branch directly.
 
-## The two tokens
+| File | What the wizard does |
+|---|---|
+| `AGENTS.md` | Adds the working agreement as a marked section. Creates the file if it is missing. Anything else in the file is left as it is |
+| `CLAUDE.md` | Adds a short marked block that points to `AGENTS.md` and imports it. Creates the file if it is missing. Anything else in the file is left as it is |
+| `.github/pull_request_template.md` | Adds the template. A template the repository already has is left alone |
 
-The wizard never reads or stores a token. You paste each one into the prompt of
-`sbx` or `gh`, which keep them in their own secret stores.
+Claude Code reads `CLAUDE.md` and does not read `AGENTS.md`. The line `@AGENTS.md` in the
+pointer block is what makes it load the agreement, so it must stay outside backticks.
 
-| Token | Kind | What it can reach | Where it lives |
-|---|---|---|---|
-| Agent token | fine-grained, one per project | one repo: contents, issues, pull requests | `sbx`'s secret store on the sandbox host |
-| Board token | classic, `project` + `repo` scopes | **every repo on your account**, and the board | the repo's encrypted Actions secrets, as `BOARD_TOKEN` |
+Text between the wizard's marker comments is replaced when you re-run after changing a
+template. Everything outside the markers belongs to the repository.
 
-The board token is broad because GitHub offers nothing narrower for a board on
-a personal account. The agent cannot read Actions secrets or change workflow
-files with its own token. Keep it that way: never reference `BOARD_TOKEN` from
-a workflow that checks out and runs repository code.
+## The working agreement
 
-The agent token is created to expire after 90 days. `status` shows the date and
-`rotate` replaces it.
+`templates/working-agreement.md` is the text. In short:
+
+- The task is the Linear issue Orca attached to the workspace. The agent has no access to
+  Linear.
+- The issue id goes in the branch name. That is how the pull request finds its issue.
+- One issue is one branch and one pull request in one repository. A feature that touches
+  several repositories is a parent issue with one sub-issue per repository.
+- A draft pull request opens early (Linear: In Progress).
+- Before it is marked ready, an agent that did not write the change reviews it, and the
+  pull request records what that found. Marking it ready (In Review) therefore means the
+  agents have finished and it is your turn.
+- The agent merges once you approve, and not before. You approve by saying so in its
+  session. Merging finishes the issue (Done).
+- Issue ids stay out of commit messages.
+- When a decision is needed, the agent stops and asks. Orca shows that it is waiting.
+- Follow-up work is listed in the pull request description.
+
+The status changes come from the pull request rules in the Linear team's settings, not from
+the agent.
+
+## The token
+
+The wizard never reads or stores a token. You paste it into the prompt of `sbx`, which keeps
+it in its own secret store on the sandbox host. It is never written into the sandbox.
+
+| | |
+|---|---|
+| Kind | fine-grained personal access token, one per project |
+| Reaches | only the project's repositories |
+| May | read and write Contents and Pull requests |
+| May not | anything else: no Issues, Administration, Workflows or Secrets |
+| Expires | after 90 days. `status` shows the date and `rotate` replaces it |
+
+With that token an agent can push branches and open pull requests. It cannot delete the
+repository, change its settings or rulesets, or edit workflow files, and the rulesets stop
+it deleting or force-pushing the default branch, and moving or deleting a tag. It can still
+create a new tag.
+
+The token also lets an agent merge a pull request. The working agreement allows that once
+you have approved, and not before. Nothing on GitHub enforces the "not before": the agent
+works under your account, and GitHub does not let an account approve its own pull request,
+so a required-approval rule cannot be used. It could be, if agents had a GitHub identity
+of their own.
 
 ## Files
 
 ```
-agentsetup.py          the wizard; CONFIG block at the top
-templates/             files the wizard adds to each project repo
-board.toml             written by `board`
-projects/<name>.toml   written by `project`: your answers and progress
+agentsetup.py            the wizard; CONFIG block at the top
+templates/               the working agreement and the pull request template
+projects/<name>.toml     written by `project`: your answers and progress
+machines/<host>.toml     written by `machine`: what was set up on that computer
+docs/                    the design, the decisions and the to-do list
 ```
 
 None of these contain secrets, so all of them can be committed.
 
-Keep this repository out of every agent token's reach. It decides what agents
-are allowed to do.
+Keep this repository out of every agent token's reach. It decides what agents are allowed
+to do.
