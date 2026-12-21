@@ -1,5 +1,7 @@
 # The tracker must work with Orca's task list; self-hosting is optional
 
+_The starting point "no Linear key for agents", agreed the same day, was reversed by [2026-12-21-agents-read-linear.md](2026-12-21-agents-read-linear.md)._
+
 _2026-12-20 · Requirement set by H. Tracker chosen the same day: Linear._
 
 ## Context

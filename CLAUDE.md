@@ -18,18 +18,17 @@ It holds three things:
 **H** is the owner: architect and lead. H approves designs, commits, and merges.
 Full picture: [docs/project.md](docs/project.md).
 
-## The wizard has not been run for real
+## How far the wizard has been tried
 
-`agentsetup.py` was revised on 2026-12-20 to the agreed design
-([docs/decisions/2026-12-20-wizard-revision.md](docs/decisions/2026-12-20-wizard-revision.md)).
-It has been tested against stand-in `gh` and `sbx` programs on Linux, and H ran both dry
-runs on the desktop on 2026-12-20. A dry run only reads. No step that changes GitHub or a
-sandbox has run.
-
-- The real run is H's to start, on the desktop (roadmap phase 7).
-- Do not run it for real without H's go.
-
-Remove this section after that first real run.
+- The version of 2026-12-20 ran for real once, on H's desktop: `machine` and `project` for
+  `lotus-workspace`. Its automatic steps worked. Several by-hand steps described screens
+  that do not exist. Everything that run showed is in
+  [docs/wizard-updates.md](docs/wizard-updates.md).
+- The version of 2026-12-21 fixes those and adds steps. It has been tested against stand-in
+  `gh` and `sbx` programs on Linux only. Do not call any of its new steps working until H
+  has run them (roadmap C40).
+- Running it for real is H's to start, on the desktop. Do not run it for real without H's
+  go.
 
 ## Docs are canon: read these first
 
@@ -43,7 +42,10 @@ This file is only the index. Read in order:
 6. [docs/replacing-docs-with-tasks.md](docs/replacing-docs-with-tasks.md): analysis of moving a
    project's `docs/` system onto tasks, and what would be missing. Written for GitHub
    issues; not yet redone for Linear
-7. [README.md](README.md): the wizard as built: its commands, what each changes, the token
+7. [README.md](README.md): the wizard as built: its commands, what each changes, the token,
+   the Linear key, the skills, the setup check
+8. [docs/wizard-updates.md](docs/wizard-updates.md): the first real run, what it showed, and
+   the state of every change it called for. Holds the Orca labels as seen on H's screen
 
 Status lives only in the roadmap. Do not restate it elsewhere; it drifts.
 
@@ -58,10 +60,22 @@ Status lives only in the roadmap. Do not restate it elsewhere; it drifts.
 - **Secrets never pass through an agent.** No token is pasted into a chat, read by the
   wizard, or written to a file in this repo. Tokens go straight from H's clipboard into the
   prompt of `sbx` or `gh`.
-- **Keep this repo out of every agent token's reach.** It decides what agents may do.
+- **Keep this repo out of an agent token's reach unless H says otherwise.** It decides
+  what agents may do. One exception stands: the token for `lotus-workspace` covers it, "on
+  purpose for now" (H, 2026-12-21). So an agent in that sandbox can read this repo and
+  push to it, and this repo has no rulesets.
+- **No key either.** A Linear key goes from H's clipboard into Orca, the same way.
 - **Check what the tool does today before designing around a limit.** The first tracking
   design worked around a GitHub limit that GitHub had removed a month earlier. Read the
   vendor's changelog first, and record what you find in `docs/facts.md`.
+- **A label comes from a screen, or it is not written.** When telling H where to click, or
+  writing a by-hand step, name a menu, button or setting only if it was read off H's
+  screen or off the vendor's page for the version in use. Say which version. Never from
+  memory, an older page or release notes. On the first real run four labels were wrong
+  that way. If it has not been seen, say "not seen" and ask for a screenshot.
+- **A workaround is not a fix.** When a step fails, find what is missing. H, on being
+  offered a way round an agent that could not read its task: "That's not a proper …
+  test. … What are we missing here??"
 - **Say what is checked and what is not.** Mark claims as *seen on H's account*, *read in the
   vendor's docs* (with the date), or *not tested*. Never write "verified" for something only
   read about.

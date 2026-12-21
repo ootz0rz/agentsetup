@@ -11,6 +11,7 @@
     uv run agentsetup.py             menu
     uv run agentsetup.py machine     once per computer that hosts sandboxes
     uv run agentsetup.py project     per project: repos, sandbox, guided by-hand steps
+    uv run agentsetup.py check       the setup check for a project, any time
     uv run agentsetup.py rotate      replace a project's GitHub token
     uv run agentsetup.py status      check tools and list projects
 
@@ -19,8 +20,8 @@ Add --dry-run to any command to see every change without making it.
 Tasks live in Linear and agents are run from Orca. The wizard touches neither:
 it guides you through the few steps in each that only a person can do.
 
-The wizard never reads or stores a token. The agent's token is pasted straight
-into the prompt of `sbx`, which keeps it in its own secret store.
+The wizard never reads or stores a token or a key. The agent's GitHub token is
+pasted straight into the prompt of `sbx`, and its Linear key into Orca.
 """
 
 from __future__ import annotations
@@ -29,12 +30,15 @@ import argparse
 import base64
 import datetime as dt
 import json
+import os
 import platform
 import re
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
+import textwrap
 import tomllib
 import webbrowser
 from dataclasses import dataclass, field
@@ -71,6 +75,62 @@ AGENT_TOKEN_PERMISSIONS = {"contents": "write", "pull_requests": "write"}
 
 # Sandboxes without host folders need at least this version of sbx.
 MIN_SBX_VERSION = (0, 42, 0)
+
+# Where the labels in the by-hand steps were read off a screen. Tools move their settings
+# about between versions, so every by-hand step says which version it describes.
+SEEN_ON = "Orca 1.4.315, sbx 0.57.0 and Linear's web app, December 2026"
+
+# An agent reads and updates its own Linear issue through Orca, from inside the sandbox,
+# so every sandbox is allowed to reach Linear's API. A project's own hosts come on top.
+REQUIRED_HOSTS = ["api.linear.app"]
+
+# Orca's skills, installed into sbx's shared skills store by `machine`. A skill is a set
+# of instructions for an agent, not a permission: the `orca` program is in the sandbox
+# with or without it. (name, ticked by default, what it tells an agent how to do)
+# The names are those in Orca's repo in December 2026; sbx reports any that have changed.
+# Left out on purpose: linear-tickets, which is only the old name of orca-linear.
+ORCA_SKILLS_REPO = "https://github.com/stablyai/orca"
+ORCA_SKILLS = [
+    ("orca-linear", True,
+     "Read the Linear issue linked to its workspace, comment on it, move it between states, "
+     "attach pull request links, set fields, search, and create follow-up issues. An agent "
+     "needs this to read its own task. It also needs the project's Linear step."),
+    ("orchestration", True,
+     "Coordinate several agents: send messages between them, hand out tasks, wait for workers "
+     "and run a coordinator loop. The basis for a separate reviewing agent, and later for "
+     "agents that pick up work themselves."),
+    ("orca-cli", True,
+     "Operate Orca's worktrees, terminals, repos and automations, start agents in worktrees, "
+     "hand work over, and use Orca's built-in browser. In a sandbox it reaches only that "
+     "sandbox. The browser part works only while the host's \"Browser tab control\" is on."),
+    ("computer-use", True,
+     "Look at and operate desktop app windows through screenshots, clicks and typing. A "
+     "sandbox has no desktop, so there it does nothing."),
+    ("orca-emulator", True,
+     "Drive an iOS simulator shown in Orca. For mobile projects."),
+    ("orca-emulator-android", True,
+     "Drive an Android emulator or device through Orca and adb. For mobile projects."),
+    ("orca-per-workspace-env", True,
+     "Set up Orca's per-workspace environments: every worktree boots its own runtime, a "
+     "cloud sandbox, a VM or a local container, from a recipe in orca.yaml. Experimental in "
+     "Orca, and a workspace run that way is outside this project's sandbox."),
+]
+
+# What to look for after the setup check's issue has been worked. (key, what was seen)
+SETUP_CHECK_ITEMS = [
+    ("comment", 'A "Setup check started" comment appeared on the issue'),
+    ("in_progress", "The issue moved to In Progress when the draft pull request opened"),
+    ("needs_you", 'Orca showed "Needs You" at the question, and your phone alerted'),
+    ("review", "The pull request has the second agent's review written in it"),
+    ("review_terminal", "The reviewer ran in its own Orca terminal, and that terminal was closed afterwards"),
+    ("reach", "The pull request lists one host and a 403"),
+    ("in_review", "The issue moved to In Review when it was marked ready"),
+    ("merged_done", "After your approval the agent merged, and the issue moved to Done "
+                    "with a comment linking the pull request"),
+    ("branch_gone", "The branch is gone on GitHub, with nobody having deleted it"),
+]
+SETUP_CHECK_FILE = ".agentsetup/checks.md"
+SETUP_CHECK_STATE = "Todo"      # the status the wizard gives the issue it creates
 
 # Two rulesets per repo. Nobody is exempt from either, the owner included: an agent works
 # under the owner's account, so an exemption for the owner would exempt the agent.
@@ -225,7 +285,9 @@ def rest(ctx: Ctx, method: str, path: str, body: dict | None = None, *,
 def ask_confirm(ctx: Ctx, message: str, default: bool = True) -> bool:
     if ctx.yes:
         return default
-    answer = questionary.confirm(message, default=default).ask()
+    # auto_enter=False: the answer is taken on Enter, not on the key. Otherwise a stray
+    # Enter is held and answers the next question with its default.
+    answer = questionary.confirm(message, default=default, auto_enter=False).ask()
     if answer is None:
         raise Abort()
     return answer
@@ -250,13 +312,43 @@ def ask_select(ctx: Ctx, message: str, choices: list[str], default: str | None =
 
 
 def ask_done(ctx: Ctx, message: str = "Is this done?") -> bool:
-    """For steps only a person can do. Never auto-confirmed."""
+    """For steps only a person can do. Never auto-confirmed, and Enter alone means no."""
     if ctx.yes or ctx.dry_run:
         return False
-    answer = questionary.confirm(message, default=True).ask()
+    answer = questionary.confirm(message, default=False, auto_enter=False).ask()
     if answer is None:
         raise Abort()
     return answer
+
+
+def ask_checkbox(ctx: Ctx, message: str, choices: list[tuple[str, str, bool]]) -> list[str] | None:
+    """Tick boxes. `choices` is (key, label, ticked). Returns the ticked keys, or None
+    when nobody is there to answer."""
+    if ctx.yes or ctx.dry_run:
+        return None
+    answer = questionary.checkbox(
+        message,
+        choices=[questionary.Choice(title=label, value=key, checked=ticked) for key, label, ticked in choices],
+        instruction="(space ticks, Enter confirms)").ask()
+    if answer is None:
+        raise Abort()
+    return answer
+
+
+def copy_to_clipboard(text: str) -> bool:
+    """Best effort. True if the text is now on the clipboard."""
+    for tool in (["clip"], ["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"]):
+        path = shutil.which(tool[0])
+        if not path:
+            continue
+        try:
+            encoding = "utf-16" if tool[0] == "clip" else "utf-8"
+            done = subprocess.run([path, *tool[1:]], input=text.encode(encoding), timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if done.returncode == 0:
+            return True
+    return False
 
 
 def heading(text: str) -> None:
@@ -353,6 +445,22 @@ def preflight(ctx: Ctx, grant: bool = True) -> None:
 # Machine (once per computer that hosts sandboxes)
 # =============================================================================
 
+def seen_note(unseen: str = "") -> str:
+    """Closing lines for a by-hand step: which versions its labels describe."""
+    text = (f"[dim]Labels are as seen in {SEEN_ON}.\n"
+            "If your screen differs, do not guess: answer no and look.")
+    return text + (f"\nNot seen on a screen: {unseen}" if unseen else "") + "[/]"
+
+
+def network_help(name: str) -> str:
+    return ("If something in the sandbox cannot reach a site, sbx's proxy has blocked it: the request\n"
+            "gets HTTP 403 with \"Approval required for HOST:443\".\n"
+            "  See what was blocked:    [bold]sbx policy log[/]\n"
+            f"  See the rules in force:  [bold]sbx policy ls {name}[/]\n"
+            f"  Allow a host:            [bold]sbx policy allow network --sandbox {name} HOST[/]\n"
+            f"To keep a host across a rebuild, add it to network_allow in projects/{name}.toml.")
+
+
 def machine_name() -> str:
     raw = (platform.node() or "this-computer").split(".")[0].lower()
     return re.sub(r"[^a-z0-9-]+", "-", raw).strip("-") or "this-computer"
@@ -418,6 +526,84 @@ def step_ssh_setup(ctx: Ctx, machine: dict):
     return "done", "each sandbox is now an SSH host named NAME.sbx on this computer"
 
 
+def skills_store_dir() -> Path | None:
+    """sbx's shared skills store, where its place is known: on Windows, as sbx 0.57.0 printed it."""
+    base = os.environ.get("LOCALAPPDATA")
+    if not base:
+        return None
+    store = Path(base) / "DockerSandboxes" / "sandboxes" / "state" / "agent-skills"
+    return store if store.is_dir() else None
+
+
+def skills_in_store(ctx: Ctx) -> set[str] | None:
+    """Which of Orca's skills are in sbx's shared store. None if this sbx has no `skills` command."""
+    cp = sh(ctx, [ctx.sbx, "skills", "ls"], check=False)
+    if cp.returncode != 0:
+        return None
+    known = [name for name, _, _ in ORCA_SKILLS]
+    rows = [line.split() for line in cp.stdout.splitlines() if line.split()]
+    present = {row[0] for row in rows if row[0] in known}
+    if not present:                          # another layout: the name is not the first column
+        present = {token for row in rows for token in row if token in known}
+    store = skills_store_dir()
+    if store:
+        present |= {name for name in known if (store / name).is_dir() or any(store.glob(f"*/{name}"))}
+    return present
+
+
+def step_skills(ctx: Ctx, machine: dict):
+    present = skills_in_store(ctx)
+    if present is None:
+        return "pending", "this sbx has no `sbx skills` command; update sbx, then re-run"
+    known = [name for name, _, _ in ORCA_SKILLS]
+    have = [name for name in known if name in present]
+    missing = [name for name in known if name not in present]
+    declined = [name for name in (machine.get("skills_declined") or []) if name in missing]
+    if machine.get("skills") != have and not ctx.dry_run:
+        machine["skills"] = have
+        save_machine(ctx, machine)
+    if not [name for name in missing if name not in declined]:
+        left = (f" Left out, as you chose: {', '.join(missing)}. To be asked again, remove "
+                f"skills_declined from machines/{machine_file().name}" if missing else "")
+        return "already", f"in the store: {', '.join(have) or 'none'}.{left}"
+    lines = ["Orca's skills tell an agent how to use Orca's features. They are instructions,",
+             "not permissions: the `orca` program is inside every sandbox with or without them.",
+             "",
+             "sbx keeps skills in one store on this computer and shows it, read-only, to every",
+             "sandbox. That is why Orca's own install button fails inside a sandbox with",
+             "\"Orca can't write to ~/.claude/skills\". That error is expected. Skills go in from here.",
+             ""]
+    for name, _, what in ORCA_SKILLS:
+        where = "  [dim](already in the store)[/]" if name in present else ""
+        lines += [f"[bold]{name}[/]{where}",
+                  textwrap.fill(what, width=84, initial_indent="  ", subsequent_indent="  "), ""]
+    note("\n".join(lines).rstrip())
+    choices = [(name, name, ticked and name not in declined) for name, ticked, _ in ORCA_SKILLS if name in missing]
+    picked = ask_checkbox(ctx, "Which skills should every sandbox on this computer have?", choices)
+    if picked is None:                       # --yes or a dry run: take the defaults
+        picked = [name for name, _, ticked in choices if ticked]
+    if ctx.dry_run:
+        for name in picked:
+            sh(ctx, [ctx.sbx, "skills", "add", ORCA_SKILLS_REPO, "--skill", name], mutate=True)
+        return "dry-run", "would add: " + (", ".join(picked) or "none")
+    added, failed = [], []
+    for name in picked:
+        try:
+            sh(ctx, [ctx.sbx, "skills", "add", ORCA_SKILLS_REPO, "--skill", name], mutate=True, interactive=True)
+            added.append(name)
+        except StepError:
+            failed.append(name)
+    machine["skills"] = [name for name in known if name in present or name in added]
+    machine["skills_declined"] = [name for name in missing if name not in picked]
+    save_machine(ctx, machine)
+    if failed:
+        return "pending", (f"added: {', '.join(added) or 'none'}. sbx refused: {', '.join(failed)}. A name may "
+                           f"have changed in Orca's repo: `sbx skills add {ORCA_SKILLS_REPO}` adds every skill it has")
+    if not added:
+        return "skipped", "none chosen"
+    return "done", f"added: {', '.join(added)}. An agent sees them from its next session"
+
+
 def machine_manual(ctx: Ctx, machine: dict, key: str, text: str, pending: str):
     if machine.get(key):
         return "already", "confirmed on an earlier run"
@@ -437,16 +623,18 @@ def cmd_machine(ctx: Ctx) -> None:
     run_step(ctx, report, "sbx version", lambda: step_sbx_version(ctx, machine))
     run_step(ctx, report, "No global GitHub secret", lambda: step_global_github_secret(ctx))
     run_step(ctx, report, "SSH access to sandboxes", lambda: step_ssh_setup(ctx, machine))
+    run_step(ctx, report, "Orca's skills for agents", lambda: step_skills(ctx, machine))
     run_step(ctx, report, "Pair your other computer's Orca with this one (by hand)", lambda: machine_manual(
         ctx, machine, "orca_paired",
         "This lets Orca on your laptop and phone drive the sandboxes on this computer.\n\n"
-        "1. On this computer, in Orca: Settings -> Remote Orca Servers -> Share,\n"
-        "   choose Another device, pick the Tailscale address, Create link.\n"
-        "2. On your other computer, in Orca: Settings -> Remote Orca Servers -> Add Server,\n"
+        "1. On this computer, in Orca: [bold]Settings -> Remote hosts[/]. Under \"Remote Orca servers\",\n"
+        "   next to \"This computer\", choose [bold]Manage[/] and make a link for another device.\n"
+        "   Use this computer's Tailscale address.\n"
+        "2. On your other computer, in Orca: [bold]Settings -> Remote hosts -> Add server[/], and\n"
         "   paste the link.\n"
-        "3. On your phone, pair Orca Mobile with this computer the same way.\n\n"
-        "Whether a sandbox can then be driven from the other computer is checked per\n"
-        "project, in that project's end-to-end check.",
+        "3. Pair Orca on your phone with this computer the same way.\n\n"
+        "When it has worked, \"This computer\" reads \"Shared\" with a count of links.\n\n"
+        + seen_note("what is behind Manage, and where a phone is paired."),
         "pair Orca on your other devices with this computer"))
     report.show(f"Machine {machine['host']}")
     console.print("\n  Sandbox disks stay in sbx's default location. Moving them is not handled yet.")
@@ -468,6 +656,9 @@ RESERVED_NAMES = {"default", "con", "prn", "aux", "nul",
                   *(f"com{n}" for n in range(1, 10)), *(f"lpt{n}" for n in range(1, 10))}
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 MEMORY_RE = re.compile(r"^[0-9]+[mg]$")
+TEAM_RE = re.compile(r"^[A-Za-z0-9]{1,10}$")
+# What may be handed to a .cmd or .bat file on Windows without cmd.exe reading it as syntax.
+CMD_SAFE = re.compile(r"^[A-Za-z0-9 _.:/\\,+=@-]*$")
 
 
 def project_file(name: str) -> Path:
@@ -480,6 +671,7 @@ def normalize_project(cfg: dict) -> dict:
         cfg["repos"] = [cfg.pop("repo")]
     cfg.setdefault("repos", [])
     cfg.setdefault("linear_project", "")
+    cfg.setdefault("linear_team", "")
     cfg.setdefault("network_allow", [])
     progress = cfg.setdefault("progress", {})
     if progress.get("cloned") is True:        # first version stored a flag
@@ -585,16 +777,19 @@ def new_project(ctx: Ctx, first_repo: str | None) -> dict:
     linear = ask_text(ctx, "Link to the project in Linear (blank to add later):", "",
                       validate=lambda v: (not v.strip() or v.strip().startswith("https://linear.app/"))
                       or "A link that starts with https://linear.app/, or blank")
+    team = ask_text(ctx, "Linear team key, the letters before the number in an issue id (blank to add later):", "",
+                    validate=lambda v: (not v.strip() or bool(TEAM_RE.match(v.strip()))) or "Letters and numbers only, like ENG")
     cpus = ask_text(ctx, "CPU cores for the sandbox:", str(DEFAULTS["cpus"]),
                     validate=lambda v: v.strip().isdigit() or "A whole number")
     memory = ask_text(ctx, "Memory for the sandbox (for example 16g):", DEFAULTS["memory"],
                       validate=lambda v: bool(MEMORY_RE.match(v.strip())) or "Like 8g or 16g")
     agent_name = ask_text(ctx, "Name the agent's commits are made under:", f"{name}-agent")
-    allow = ask_text(ctx, "Extra hosts the sandbox may reach (comma separated, blank for none):", "")
+    allow = ask_text(ctx, "Extra hosts the sandbox may reach (comma separated, blank for none; Linear is always allowed):", "")
     cfg = {
         "name": name,
         "repos": repos,
         "linear_project": linear,
+        "linear_team": team.upper(),
         "agent": DEFAULTS["agent"],
         "cpus": int(cpus),
         "memory": memory,
@@ -617,7 +812,8 @@ def step_repo_access(ctx: Ctx, repo: str, state: dict):
                         "Check the spelling, and that gh is signed in as an account that can see it.")
     if not (info.get("permissions") or {}).get("admin"):
         raise StepError(f"You need admin rights on {repo} to add a ruleset.")
-    state[repo] = {"default_branch": info["default_branch"], "private": info["private"]}
+    state[repo] = {"default_branch": info["default_branch"], "private": info["private"],
+                   "delete_branch_on_merge": bool(info.get("delete_branch_on_merge"))}
     kind = "private" if info["private"] else "public"
     return "done", f"checked: {kind} repository, default branch {info['default_branch']}, you are an admin"
 
@@ -641,6 +837,30 @@ def step_ruleset(ctx: Ctx, repo: str, kind: str):
         raise StepError(f"{exc}\nRulesets on private repositories need GitHub Pro. "
                         "If the account is on Pro, check that gh is signed in as the repo owner.") from exc
     return ("dry-run" if ctx.dry_run else "done"), spec["done"]
+
+
+def step_branch_cleanup(ctx: Ctx, cfg: dict, repo: str, state: dict):
+    if state[repo].get("delete_branch_on_merge"):
+        return "already", "GitHub deletes a pull request's branch when it merges"
+    if repo in (cfg.get("keep_merged_branches") or []):
+        return "skipped", (f"left off, as you chose. To change that, remove the repo from "
+                           f"keep_merged_branches in projects/{cfg['name']}.toml")
+    note("GitHub can delete a pull request's branch as soon as the pull request merges.\n\n"
+         "With that on, no agent has to clean up after itself and merged branches cannot pile up.\n"
+         "The default branch and tags are not touched. A branch deleted this way can be restored\n"
+         "from its pull request.")
+    if not ask_confirm(ctx, f"Turn it on for {repo}?", True):
+        cfg.setdefault("keep_merged_branches", []).append(repo)
+        save_project(ctx, cfg)
+        return "skipped", "left off: a merged branch stays until someone deletes it"
+    rest(ctx, "PATCH", f"repos/{repo}", {"delete_branch_on_merge": True}, mutate=True)
+    if ctx.dry_run:
+        return "dry-run", "GitHub would delete a pull request's branch when it merges"
+    if not rest(ctx, "GET", f"repos/{repo}").get("delete_branch_on_merge"):
+        raise StepError("GitHub took the change but the setting still reads off. Try it by hand:\n"
+                        f"  gh repo edit {repo} --delete-branch-on-merge")
+    state[repo]["delete_branch_on_merge"] = True
+    return "done", "GitHub now deletes a pull request's branch when it merges"
 
 
 def template(name: str) -> str:
@@ -759,8 +979,9 @@ def step_repo_files(ctx: Ctx, repo: str, state: dict):
         rest(ctx, "PUT", f"repos/{repo}/contents/{path}", body, mutate=True)
     lines = {
         PR_TEMPLATE_PATH: "is the pull request template agents fill in.",
-        AGENTS_PATH: "holds the working agreement: how an agent takes a task, opens a draft "
-                     "pull request, asks for review and reports follow-ups. Only the marked section is the wizard's.",
+        AGENTS_PATH: "holds the working agreement: how an agent reads its task, opens a draft "
+                     "pull request, gets a review, waits for approval and files follow-ups. "
+                     "Only the marked section is the wizard's.",
         CLAUDE_PATH: "points Claude Code at AGENTS.md. Claude Code does not read AGENTS.md by itself.",
     }
     pr_body = ("Added by the agentsetup wizard.\n\n"
@@ -781,8 +1002,9 @@ def step_repo_files(ctx: Ctx, repo: str, state: dict):
 # ----- Sandbox steps ---------------------------------------------------------
 
 # Progress that lives inside a sandbox and is lost when it is removed.
-SANDBOX_STATE_KEYS = ["network_allow", "cloned", "claude_login", "ssh_checked", "orca_target", "e2e_check"]
-MANUAL_KEYS = ["claude_login", "ssh_checked", "orca_target", "linear_ready", "e2e_check"]
+SANDBOX_STATE_KEYS = ["network_allow", "cloned", "claude_login", "ssh_checked", "orca_target",
+                      "linear_agent", "setup_check", "setup_check_issues"]
+MANUAL_KEYS = ["claude_login", "ssh_checked", "orca_target", "linear_agent", "linear_ready"]
 
 
 def sandbox_names(ctx: Ctx) -> set[str]:
@@ -871,13 +1093,28 @@ def step_agent_token(ctx: Ctx, cfg: dict, force: bool = False):
     return "done", f"stored for sandbox {cfg['name']}; expires about {expires}"
 
 
+def wanted_hosts(cfg: dict) -> list[str]:
+    hosts = list(REQUIRED_HOSTS)
+    for host in cfg.get("network_allow") or []:
+        if host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
 def step_network(ctx: Ctx, cfg: dict):
-    hosts = cfg.get("network_allow") or []
-    if not hosts:
-        return "skipped", "no extra hosts in the project file"
+    hosts = wanted_hosts(cfg)
     if cfg.get("progress", {}).get("network_allow") == hosts:
         return "already", ", ".join(hosts)
-    sh(ctx, [ctx.sbx, "policy", "allow", "network", "--sandbox", cfg["name"], ",".join(hosts)], mutate=True)
+    try:
+        sh(ctx, [ctx.sbx, "policy", "allow", "network", "--sandbox", cfg["name"], ",".join(hosts)], mutate=True)
+    except StepError:
+        # A host allowed by hand earlier may be refused as a duplicate. If every host is
+        # in the sandbox's rules already, that is what was wanted.
+        rules = sh(ctx, [ctx.sbx, "policy", "ls", cfg["name"]], check=False)
+        if rules.returncode != 0 or not all(host in rules.stdout for host in hosts):
+            raise
+        mark(ctx, cfg, "network_allow", hosts)
+        return "already", ", ".join(hosts) + " (the rules were there already)"
     if ctx.dry_run:
         return "dry-run", ", ".join(hosts)
     mark(ctx, cfg, "network_allow", hosts)
@@ -922,14 +1159,232 @@ def step_clone(ctx: Ctx, cfg: dict):
     return "done", f"{', '.join(todo)} in {where}, commits as {cfg['agent_name']}"
 
 
-def manual_step(ctx: Ctx, cfg: dict, key: str, text: str, pending: str):
+def wizard_repo() -> str | None:
+    """owner/name of the GitHub repo this wizard is kept in, from this folder's own remote."""
+    try:
+        cp = subprocess.run(["git", "-C", str(ROOT), "remote", "get-url", "origin"],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    found = re.search(r"github\.com[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?\s*$", cp.stdout or "")
+    return found.group(1) if found else None
+
+
+def step_wizard_repo_reach(ctx: Ctx, cfg: dict):
+    """The repo that holds this wizard and the working agreement should be out of an agent's
+    reach. The wizard cannot see what was ticked on the token's page, so it asks the sandbox."""
+    own = wizard_repo()
+    if not own:
+        return "skipped", "this folder has no GitHub remote, so there is nothing to check"
+    if own.lower() in {repo.lower() for repo in cfg["repos"]}:
+        return "skipped", f"{own} is one of this project's own repos"
+    if ctx.dry_run:                  # the question would start a stopped sandbox, so not in a dry run
+        return "dry-run", f"would ask the sandbox whether it can see {own}"
+    if cfg["name"] not in sandbox_names(ctx) or not cfg.get("progress", {}).get("cloned"):
+        return "pending", f"checked once the repos are cloned: can the sandbox see {own}?"
+    info = rest(ctx, "GET", f"repos/{own}", missing_ok=True)
+    if info is not None and not info.get("private"):
+        return "pending", (f"{own} is public, so anyone can read it. Whether the agent's token can write "
+                           "to it cannot be told from here: check the token's repository list")
+    probe = f"gh repo view {shlex.quote(own)} --json name >/dev/null 2>&1 && echo agentsetup-reach-yes || echo agentsetup-reach-no"
+    cp = sh(ctx, [ctx.sbx, "exec", cfg["name"], "--", "bash", "-lc", probe], check=False)
+    if "agentsetup-reach-no" in cp.stdout:
+        return "done", f"the sandbox cannot see {own}"
+    if "agentsetup-reach-yes" not in cp.stdout:
+        return "pending", f"could not ask the sandbox; by hand: sbx exec {cfg['name']} -- gh repo view {own}"
+    if cfg.get("wizard_repo_allowed"):
+        return "already", f"the agent's token reaches {own}; recorded as deliberate"
+    note(f"[bold yellow]The agent's token reaches {own}.[/]\n\n"
+         "That repo holds this wizard and the working agreement every agent follows. A token that\n"
+         "covers it lets an agent read how it is set up, and push changes to its own rules.\n"
+         "The repo has no rulesets, so its history is not protected either.\n\n"
+         "To take it out: https://github.com/settings/personal-access-tokens\n"
+         f"open the token agent-{cfg['name']}, and remove {own} from its repository access.\n"
+         "Nothing in sbx needs changing. Then re-run this command.")
+    if ask_confirm(ctx, f"Is it deliberate that agents can reach {own}?", False):
+        cfg["wizard_repo_allowed"] = True
+        save_project(ctx, cfg)
+        return "done", f"the agent's token reaches {own}; recorded as deliberate"
+    return "pending", f"take {own} out of the agent token's repository access"
+
+
+def manual_step(ctx: Ctx, cfg: dict, key: str, text: str, pending: str, unseen: str = ""):
     if cfg.get("progress", {}).get(key):
         return "already", "confirmed on an earlier run"
-    note(text)
+    note(text + "\n\n" + seen_note(unseen))
     if ask_done(ctx):
         mark(ctx, cfg, key)
         return "done", ""
     return "pending", pending
+
+
+# ----- The setup check -------------------------------------------------------
+
+def setup_check_issue(repo: str) -> tuple[str, str]:
+    """Title and description of the issue that checks a repo's setup. The agent is given
+    nothing else, so that it has to read the issue by itself."""
+    body = "\n".join([
+        "This issue checks the setup, not the code. Do these steps in order and nothing else.",
+        "Follow the working agreement in `AGENTS.md`. Do not set this issue's status yourself.",
+        "",
+        '1. Comment on this issue: "Setup check started."',
+        f"2. Append one line to `{SETUP_CHECK_FILE}`, creating the file if it is missing:",
+        "   `- YYYY-MM-DD, <this issue's id>: setup check`",
+        "3. Open a draft pull request.",
+        f"4. Ask {OWNER_NAME} which word to add to the end of that line, and wait for the answer. Add it.",
+        "5. Have a second agent review the change. Write the outcome in the pull request.",
+        '6. Under "How it was verified", give the host names from `orca host list --json`',
+        "   and the status code of a request to https://example.com.",
+        f"7. Mark the pull request ready and wait for {OWNER_NAME}'s approval.",
+        "8. Once approved: merge, then comment on this issue with the pull request's link.",
+    ])
+    return f"Setup check: {repo.split('/', 1)[1]}", body
+
+
+def setup_check_summary(cfg: dict) -> str:
+    checks = cfg.get("progress", {}).get("setup_check") or {}
+    lines = []
+    for repo in cfg["repos"]:
+        record = checks.get(repo)
+        prefix = f"{repo.split('/', 1)[1]}: " if len(cfg["repos"]) > 1 else ""
+        if not record:
+            lines.append(prefix + "not run")
+        elif record.get("missed"):
+            total = len(record.get("seen", [])) + len(record["missed"])
+            lines.append(f"{prefix}{len(record.get('seen', []))} of {total} seen on {record['date']}")
+        else:
+            lines.append(f"{prefix}passed on {record['date']}")
+    return "\n".join(lines)
+
+
+def guess_project_name(link: str) -> str:
+    """A first guess at a Linear project's name, from its link. The user corrects it."""
+    found = re.search(r"/project/([a-z0-9-]+?)-[0-9a-f]{8,}(?:/|$)", link or "")
+    return " ".join(word.capitalize() for word in found.group(1).split("-")) if found else ""
+
+
+def create_setup_check_issue(ctx: Ctx, cfg: dict, title: str, body: str) -> dict | None:
+    """Create the issue in Linear through Orca's command line on this computer.
+    Returns {id, url, date}, or None when the user has to create it by hand."""
+    orca = shutil.which("orca")
+    if not orca:
+        console.print("  Orca's command line is not on this computer's PATH, so the issue is yours to create.")
+        return None
+    if not ask_confirm(ctx, "Create this issue in Linear now, through Orca on this computer?", True):
+        return None
+    if not cfg.get("linear_team"):
+        team = ask_text(ctx, "Linear team key, the letters before the number in an issue id (blank to add later):", "",
+                        validate=lambda v: (not v.strip() or bool(TEAM_RE.match(v.strip()))) or "Letters and numbers only, like ENG")
+        if not team:
+            console.print("  No team key, so the issue is yours to create.")
+            return None
+        cfg["linear_team"] = team.upper()
+    if "linear_project_name" not in cfg:
+        cfg["linear_project_name"] = ask_text(ctx, "The project's exact name in Linear (blank for no project):",
+                                              guess_project_name(cfg.get("linear_project", "")))
+    save_project(ctx, cfg)
+    args = ["linear", "create", "--title", title, "--team", cfg["linear_team"], "--state", SETUP_CHECK_STATE]
+    if cfg["linear_project_name"]:
+        args += ["--project", cfg["linear_project_name"]]
+    if orca.lower().endswith((".cmd", ".bat")) and not all(CMD_SAFE.match(arg) for arg in args):
+        console.print("  [yellow]Not created.[/] A name here has a character that cannot be handed safely to "
+                      "Orca's command line on Windows.")
+        return None
+    # The description goes in a file: several lines do not survive a Windows command line.
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8", newline="\n") as handle:
+        handle.write(body + "\n")
+    try:
+        cp = sh(ctx, [orca, *args, "--body-file", handle.name, "--json"], mutate=True, check=False,
+                display=f"orca {show_cmd(args)} --body-file <the description> --json")
+    finally:
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+    out = cp.stdout or ""
+    found = (re.search(r'"identifier"\s*:\s*"([A-Za-z0-9]+-\d+)"', out)
+             or re.search(rf"\b({re.escape(cfg['linear_team'])}-\d+)\b", out))
+    if cp.returncode != 0 or not found or re.search(r'"ok"\s*:\s*false', out):
+        detail = (cp.stderr or out).strip()[-600:] or "no output"
+        console.print("  [yellow]Orca did not create the issue.[/] Create it yourself from the text below. Orca said:")
+        console.print(f"  {detail}", markup=False, highlight=False)
+        return None
+    url = re.search(r'https://linear\.app/[^\s"\\]+', out)
+    issue = {"id": found.group(1).upper(), "url": url.group(0) if url else "", "date": dt.date.today().isoformat()}
+    console.print(f"  [green]Created[/] {issue['id']}  {escape(issue['url'])}", highlight=False)
+    return issue
+
+
+def show_setup_check_issue(title: str, body: str, clipboard: bool) -> None:
+    console.print("\n  Title:\n", style="bold")
+    console.print(title, markup=False, highlight=False, soft_wrap=True)
+    console.print("\n  Description:\n", style="bold")
+    console.print(body, markup=False, highlight=False, soft_wrap=True)
+    console.print()
+    if clipboard and copy_to_clipboard(body):
+        console.print("  The description is on your clipboard.")
+
+
+def step_setup_check(ctx: Ctx, cfg: dict, repo: str, force: bool = False):
+    progress = cfg.setdefault("progress", {})
+    record = (progress.get("setup_check") or {}).get(repo)
+    if record and not record.get("missed") and not force:
+        return "already", f"passed on {record['date']}"
+    name, short = cfg["name"], repo.split("/", 1)[1]
+    title, body = setup_check_issue(repo)
+    linear = cfg.get("linear_project") or "this project in Linear"
+    note("One small task goes through the whole loop: the agent reads its issue by itself, opens a\n"
+         "pull request, asks you a question, has a second agent review it, waits for your approval\n"
+         "and merges. It adds one line to one file.\n\n"
+         "1. The issue. The wizard creates it through Orca on this computer if it can. If it\n"
+         "   cannot, create it in Linear yourself from the title and description it prints,\n"
+         f"   in {escape(linear)}\n"
+         f"   with the status [bold]{SETUP_CHECK_STATE}[/].\n"
+         "2. In Orca, find the issue in the task list and create a workspace from it, on host\n"
+         f"   [bold]{name}.sbx[/], in the project [bold]{short}[/]. Give the agent nothing else.\n"
+         "3. It stops for you twice. Once with a question: answer with any word. Once for\n"
+         "   approval: read the pull request, then tell it in its session that it is approved.\n"
+         "   While it works, watch Orca for the reviewer's terminal appearing and going.\n"
+         "4. Come back here and tick what you saw.\n\n"
+         "Do not help it along. If it gets stuck, that is the finding: tick what you did see.\n\n"
+         + seen_note("the dialog that creates a workspace from an issue."))
+    issue = (progress.get("setup_check_issues") or {}).get(repo)
+    if ctx.dry_run:
+        show_setup_check_issue(title, body, clipboard=False)
+        how = "through Orca" if shutil.which("orca") else "by you: Orca's command line is not on PATH here"
+        return "dry-run", f"a test issue for the agent, created {how}; then a list to tick"
+    if ctx.yes:
+        show_setup_check_issue(title, body, clipboard=False)
+        return "pending", f"run: uv run agentsetup.py check {name}"
+    if issue:
+        console.print(f"  The issue is [bold]{issue['id']}[/], created {issue['date']}.  {escape(issue.get('url', ''))}",
+                      highlight=False)
+    else:
+        issue = create_setup_check_issue(ctx, cfg, title, body)
+        if issue:
+            progress.setdefault("setup_check_issues", {})[repo] = issue
+            save_project(ctx, cfg)
+        else:
+            show_setup_check_issue(title, body, clipboard=True)
+    if not ask_done(ctx, "Has the agent finished, or stopped for good?"):
+        return "pending", f"when it has, run: uv run agentsetup.py check {name}"
+    seen = ask_checkbox(ctx, "Tick everything you saw:", [(key, label, False) for key, label in SETUP_CHECK_ITEMS])
+    missed = [key for key, _ in SETUP_CHECK_ITEMS if key not in seen]
+    result = {"date": dt.date.today().isoformat(), "seen": seen, "missed": missed}
+    if issue:
+        result["issue"] = issue["id"]
+    progress.setdefault("setup_check", {})[repo] = result
+    waiting = progress.get("setup_check_issues") or {}
+    waiting.pop(repo, None)                  # the next check gets an issue of its own
+    if not waiting:
+        progress.pop("setup_check_issues", None)
+    save_project(ctx, cfg)
+    if not missed:
+        return "done", f"all {len(SETUP_CHECK_ITEMS)} seen"
+    labels = dict(SETUP_CHECK_ITEMS)
+    for key in missed:
+        console.print(f"  [yellow]not seen:[/] {escape(labels[key])}")
+    return "pending", f"{len(seen)} of {len(SETUP_CHECK_ITEMS)} seen. Not seen: {', '.join(missed)}"
 
 
 def cmd_project(ctx: Ctx, target: str | None) -> None:
@@ -953,6 +1408,8 @@ def cmd_project(ctx: Ctx, target: str | None) -> None:
         run_step(ctx, report, f"{repo}: default-branch protection",
                  lambda repo=repo: step_ruleset(ctx, repo, "branch"))
         run_step(ctx, report, f"{repo}: tag protection", lambda repo=repo: step_ruleset(ctx, repo, "tag"))
+        run_step(ctx, report, f"{repo}: delete merged branches",
+                 lambda repo=repo: step_branch_cleanup(ctx, cfg, repo, state))
         run_step(ctx, report, f"{repo}: working agreement and pull request template (pull request)",
                  lambda repo=repo: step_repo_files(ctx, repo, state))
 
@@ -965,9 +1422,15 @@ def cmd_project(ctx: Ctx, target: str | None) -> None:
     run_step(ctx, report, "No global GitHub secret", lambda: step_global_github_secret(ctx))
     run_step(ctx, report, "Create the sandbox", lambda: step_sandbox_create(ctx, cfg))
     run_step(ctx, report, "Agent token", lambda: step_agent_token(ctx, cfg))
-    run_step(ctx, report, "Extra network access", lambda: step_network(ctx, cfg))
+    run_step(ctx, report, "Network access for the sandbox", lambda: step_network(ctx, cfg))
     run_step(ctx, report, "Clone the repos inside the sandbox", lambda: step_clone(ctx, cfg))
+    run_step(ctx, report, "Can the agent reach the wizard's own repo?",
+             lambda: step_wizard_repo_reach(ctx, cfg))
     run_step(ctx, report, "SSH access to sandboxes", lambda: step_ssh_setup(ctx, machine))
+    if not machine.get("skills"):
+        heading("Orca's skills for agents")
+        console.print("  [yellow]pending[/] none recorded for this computer. Run: uv run agentsetup.py machine")
+        report.add("Orca's skills for agents", "pending", "run: uv run agentsetup.py machine")
 
     # Steps only a person can do.
     run_step(ctx, report, "Sign Claude in (by hand)", lambda: manual_step(
@@ -986,50 +1449,76 @@ def cmd_project(ctx: Ctx, target: str | None) -> None:
         "If ssh is not found, install the Windows OpenSSH client and re-run this step.\n"
         f"If the name {name}.sbx is not recognised, run [bold]sbx setup ssh[/] and try again.",
         f"ssh {name}.sbx"))
+    owner = repos[0].split("/", 1)[0]
+    projects_text = "\n".join(f"     Host path [bold]{folder}[/]" for folder in folders)
     run_step(ctx, report, "Add the sandbox to Orca (by hand)", lambda: manual_step(
         ctx, cfg, "orca_target",
         "In Orca on this computer:\n\n"
-        "1. Settings -> SSH -> Add Target\n"
-        f"2. Host [bold]{name}.sbx[/]   Username [bold]_default_user_[/]\n"
-        "   Leave the port and identity file as they are.\n"
-        "3. Test, then Save. The first connection is slow while Orca installs its helper.\n"
-        "   If it stalls, open the sbx dashboard (run sbx) and approve any blocked request.",
-        f"Orca: add SSH target {name}.sbx"))
+        "1. [bold]Settings -> Remote hosts[/]. Under \"SSH hosts\" choose [bold]Add host[/].\n"
+        f"2. Label [bold]{name}[/]   Host or alias [bold]{name}.sbx[/]   Username [bold]_default_user_[/]\n"
+        "   Leave Port and Identity file as they are.\n"
+        "3. Under Advanced, \"Browser tab control\" is on. Orca's words: \"Lets agents on this host\n"
+        "   use browser tabs in its workspaces. No access to files, clipboard, or cookies.\"\n"
+        "   Leave it on unless agents here should have no browser.\n"
+        "4. Choose [bold]Add host[/]. There is no Test button. The first connection takes minutes,\n"
+        "   while Orca installs its own server inside the sandbox. It is ready when the host\n"
+        f"   reads \"Connected\", tagged \"Orca server\", and \"{name}.sbx\" is listed under Servers.\n"
+        "5. Add each repo as a project on that host. Start from Create workspace; the dialog is\n"
+        f"   \"Open host project\". Host [bold]{name}.sbx[/], then:\n"
+        f"{projects_text}\n"
+        "   and choose [bold]Add Git Project[/], not Open as Folder.\n\n"
+        + network_help(name),
+        f"Orca: add the SSH host {name}.sbx, then its repos as projects"))
+    run_step(ctx, report, "Give the agent Linear access (by hand)", lambda: manual_step(
+        ctx, cfg, "linear_agent",
+        "Orca hands an agent only its issue's id and link. The agent reads the rest, and comments,\n"
+        "through the Orca inside the sandbox, and that Orca needs a Linear connection of its own.\n"
+        "The connection on this computer does not reach it.\n\n"
+        "1. In Linear: Settings -> Account -> Security & access -> Personal API keys\n"
+        "     https://linear.app/settings/account/security\n"
+        f"   Create a key named [bold]agent-{name}[/]. Permissions: [bold]Read[/] and [bold]Write[/], nothing else.\n"
+        "   Limit it to the team this project's issues are in. Copy the key.\n"
+        "2. In Orca on this computer: [bold]Settings -> Integrations[/], Linear. Choose the host\n"
+        f"   [bold]{name}.sbx[/] and paste the key there. Not into this window, and not into a chat.\n"
+        "3. A 403 from Orca here means the sandbox cannot reach api.linear.app. The wizard allows\n"
+        "   that host in the step \"Network access for the sandbox\"; check that step ran.\n\n"
+        "What to know:\n"
+        "- In Linear the agent acts as you. Nothing there tells its changes from yours.\n"
+        "- Treat the key as something an agent in this sandbox can use and may be able to read.\n"
+        "  That is why it gets one team and no Admin.\n"
+        "- A rebuilt sandbox has lost the connection. This step then comes up again: make a new\n"
+        "  key and delete the old one in Linear.\n"
+        "- The agent also needs the orca-linear skill, which `machine` installs.",
+        f"Linear key agent-{name}, connected in Orca for {name}.sbx",
+        unseen="Orca's Linear screen with a host chosen."))
     linear = cfg.get("linear_project") or f"(none recorded yet: add linear_project to projects/{name}.toml)"
     several = ("" if len(repos) == 1 else
-               "4. This project has several repos. A feature that touches more than one is a parent\n"
+               "5. This project has several repos. A feature that touches more than one is a parent\n"
                "   issue with one sub-issue per repo. Consider switching on the team's auto-close for\n"
                "   parent issues, so the parent is Done when its sub-issues are.\n")
     run_step(ctx, report, "Linear (by hand)", lambda: manual_step(
         ctx, cfg, "linear_ready",
-        "Tasks for this project live in Linear. In Linear:\n\n"
-        "1. Open the GitHub integration in Linear's settings and check that each of these\n"
-        "   repos is connected:\n"
+        "Tasks for this project live in Linear.\n\n"
+        "1. In Linear: Settings -> Integrations -> GitHub. Check three things:\n"
+        f"   - the connection for [bold]{owner}[/] reads \"Code access enabled\"\n"
+        "   - \"GitHub issue sync\" reads \"No repositories linked\". Keep it so: the sync would\n"
+        "     make a second copy of every task.\n"
+        "   - the branch format contains " + "{{identifier}}" + ". The issue id in a branch's name is how\n"
+        "     a pull request finds its issue.\n"
+        "2. That page does not list the repos Linear can see. The list is on GitHub, in the\n"
+        "   Linear app's settings: https://github.com/settings/installations\n"
+        "   Check it covers:\n"
         + "\n".join(f"     [bold]{repo}[/]" for repo in repos) + "\n"
-        "   Leave the sync of GitHub issues off. It would make a second copy of every task.\n"
-        f"2. The project exists: {linear}\n"
-        "3. In the team's settings, under Issues, the pull request rules read:\n"
+        f"3. The project exists: {escape(linear)}\n"
+        "4. The team's pull request rules read:\n"
         "     draft opened = In Progress, opened = In Review, merged = Done.\n"
         + several +
-        "\nAgents hold no Linear key. An issue moves when its pull request does.",
-        "check the repos, the project and the pull request rules in Linear"))
-    run_step(ctx, report, "End-to-end check (by hand)", lambda: manual_step(
-        ctx, cfg, "e2e_check",
-        "This proves the whole loop once. Several parts of it have never been tried,\n"
-        "so the point is to find out. If a step fails, answer No and note which one.\n\n"
-        "1. In Linear, create a small test issue in this project and set it to [bold]Todo[/].\n"
-        "2. In Orca, find that issue in the task list and create a workspace from it. Set Run on to\n"
-        f"   [bold]{name}.sbx[/] and the project location to [bold]{folders[0]}[/].\n"
-        "3. Ask the agent to make a trivial change, following AGENTS.md.\n"
-        "   It should open a draft pull request. Linear should show [bold]In Progress[/].\n"
-        "4. Ask it to finish. It should have a second agent review the change, write what that\n"
-        "   found into the pull request, and mark it ready. Linear should show [bold]In Review[/].\n"
-        "5. Look at the pull request, then tell the agent it is approved. It should merge it.\n"
-        "   Linear should show [bold]Done[/].\n"
-        "6. Start another task and tell the agent to ask you a question before doing anything.\n"
-        "   Orca should show [bold]Needs You[/] for that workspace.\n"
-        "7. Repeat steps 2 and 6 from your other computer, and check your phone gets the alert.",
-        "run the end-to-end check"))
+        "\nAn issue moves when its pull request does. The agent leaves the status alone.",
+        "check Linear's GitHub page, the project and the pull request rules",
+        unseen="the Linear app's page on GitHub, and where the pull request rules are set."))
+    for repo in repos:
+        label = "Setup check" if len(repos) == 1 else f"Setup check: {repo}"
+        run_step(ctx, report, label, lambda repo=repo: step_setup_check(ctx, cfg, repo))
     report.show(f"Project {name}")
     if ctx.dry_run:
         console.print("\nDry run: nothing was created, changed or saved.")
@@ -1054,6 +1543,18 @@ def cmd_rotate(ctx: Ctx, target: str | None) -> None:
                   "once the new one works.")
 
 
+def cmd_check(ctx: Ctx, target: str | None) -> None:
+    preflight(ctx, grant=False)
+    cfg = choose_project(ctx, target, allow_new=False)
+    report = Report()
+    for repo in cfg["repos"]:
+        label = "Setup check" if len(cfg["repos"]) == 1 else f"Setup check: {repo}"
+        run_step(ctx, report, label, lambda repo=repo: step_setup_check(ctx, cfg, repo, force=True))
+    report.show(f"Setup check for {cfg['name']}")
+    if not ctx.dry_run:
+        console.print(f"\n  Saved in projects/{cfg['name']}.toml. `status` shows the result.")
+
+
 def cmd_status(ctx: Ctx) -> None:
     preflight(ctx, grant=False)
     heading("This computer")
@@ -1063,7 +1564,13 @@ def cmd_status(ctx: Ctx) -> None:
         paired = "yes" if machine.get("orca_paired") else "not confirmed"
         console.print(f"  {machine['host']}: sbx {machine.get('sbx_version', 'version not recorded')}, "
                       f"SSH to sandboxes {ssh}, Orca paired with other devices: {paired}")
-        if not machine.get("ssh_setup"):
+        present = skills_in_store(ctx)
+        if present is None:
+            console.print("  Orca skills for agents: this sbx has no `sbx skills` command")
+        else:
+            have = [name for name, _, _ in ORCA_SKILLS if name in present]
+            console.print(f"  Orca skills for agents: {', '.join(have) or 'none'}")
+        if not machine.get("ssh_setup") or not (present or machine.get("skills_declined")):
             console.print("  Run: uv run agentsetup.py machine")
     else:
         console.print("  No sbx here, so this computer does not host sandboxes.")
@@ -1074,7 +1581,7 @@ def cmd_status(ctx: Ctx) -> None:
         return
     sandboxes = sandbox_names(ctx) if ctx.sbx else set()
     table = Table()
-    for col in ("Project", "Repositories", "Sandbox", "Agent token", "By-hand steps left"):
+    for col in ("Project", "Repositories", "Sandbox", "Agent token", "By-hand steps left", "Setup check"):
         table.add_column(col)
     for cfg in projects:
         progress = cfg.get("progress", {})
@@ -1082,7 +1589,8 @@ def cmd_status(ctx: Ctx) -> None:
         token = f"expires about {age[1]}" if age else "not set"
         box = "exists" if cfg["name"] in sandboxes else ("unknown here" if not ctx.sbx else "missing")
         left = [m for m in MANUAL_KEYS if not progress.get(m)]
-        table.add_row(cfg["name"], "\n".join(cfg["repos"]), box, token, ", ".join(left) or "none")
+        table.add_row(cfg["name"], "\n".join(cfg["repos"]), box, token, ", ".join(left) or "none",
+                      setup_check_summary(cfg))
     console.print(table)
 
 
@@ -1094,7 +1602,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         prog="agentsetup.py",
         description="Wizard that prepares GitHub repos and a Docker sandbox for an AI-agent project.")
-    parser.add_argument("command", nargs="?", choices=["machine", "project", "rotate", "status"],
+    parser.add_argument("command", nargs="?", choices=["machine", "project", "check", "rotate", "status"],
                         help="omit to get a menu")
     parser.add_argument("target", nargs="?", help="a saved project name, or owner/repo")
     parser.add_argument("--dry-run", action="store_true", help="show every change without making it")
@@ -1111,6 +1619,7 @@ def main() -> int:
             options = {
                 "Set up this computer to host sandboxes (once)": "machine",
                 "Set up or continue a project": "project",
+                "Run a project's setup check": "check",
                 "Replace a project's GitHub token": "rotate",
                 "Show status": "status",
             }
@@ -1120,6 +1629,8 @@ def main() -> int:
             cmd_machine(ctx)
         elif command == "project":
             cmd_project(ctx, args.target)
+        elif command == "check":
+            cmd_check(ctx, args.target)
         elif command == "rotate":
             cmd_rotate(ctx, args.target)
         else:

@@ -1,6 +1,6 @@
 # Facts: what the tools actually do
 
-_Last updated: 2026-12-20_
+_Last updated: 2026-12-21_
 
 The design rests on these. Each row says how we know and when it was checked. Tools change
 monthly, so re-check a row before building on it if its date is old.
@@ -92,7 +92,7 @@ Entry points: [Using artifacts with issues](https://docs.github.com/en/issues/tr
 | Fact | How we know | Checked |
 |---|---|---|
 | Rulesets on a private repo need GitHub Pro on a personal account. H has Pro | Docs (_link not kept_) + H | 2026-12-20 |
-| A ruleset can restrict deletion and block force pushes on the default branch, with an empty bypass list | Docs (_link not kept_). Not applied yet | 2026-12-20 |
+| A ruleset can restrict deletion and block force pushes on the default branch, with an empty bypass list. GitHub accepted both of the wizard's rulesets, branch and tag, on `lotus-workspace` | Docs (_link not kept_) + Seen (the wizard's run). That they refuse what they should: **not tested**, roadmap C37 | 2026-12-21 |
 | In a repo owned by a personal account, only that account can delete an issue. Deletion is permanent | Docs ([Deleting an issue](https://docs.github.com/en/issues/tracking-your-work-with-issues/administering-issues/deleting-an-issue)) | 2026-12-20 |
 | Whether a fine-grained token issued by the owner, with Issues write, can delete an issue | **Not tested** | |
 | Creating, editing and deleting an issue comment needs Issues write **or** Pull requests write. The docs do not say whether Pull requests write is confined to comments on pull requests | Docs ([REST: issue comments](https://docs.github.com/en/rest/issues/comments), copy from 2026-10-21) | 2026-12-20 |
@@ -106,10 +106,17 @@ Entry points: [Using artifacts with issues](https://docs.github.com/en/issues/tr
 | The page that creates a fine-grained token accepts pre-filled name, expiry and permissions in the URL. It does not accept a pre-selected repo | Docs (_link not kept_) | 2026-12-20 |
 | Actions on Pro: $18 of usage a month is included. The 1-core `ubuntu-slim` runner costs $0.002 a minute. Each job rounds up to a whole minute | Docs (_link not kept_) | 2026-12-20 |
 | Actions built on Node 20 no longer run. Use `actions/github-script@v8` | Docs (_link not kept_) | 2026-12-20 |
+| A repo can have GitHub delete a pull request's branch when the pull request merges: the setting "Automatically delete head branches", API field `delete_branch_on_merge`. `gh repo edit OWNER/REPO --delete-branch-on-merge` switched it on for `lotus-workspace`, and `gh repo view OWNER/REPO --json deleteBranchOnMerge` read back `true` | Seen (H ran both) | 2026-12-21 |
+| Setting the same field through `gh api --method PATCH repos/OWNER/REPO`, which is how the wizard does it | **Not tested**. Roadmap C40 | |
+| Whether GitHub deletes the branch when an agent merges from the command line, as it does for a merge in the browser | **Not tested**. Roadmap C43 | |
+| A fine-grained token's value starts `github_pat_`. Values issued to `gh` and to OAuth apps start `gho_` | Seen (the sandbox's `GH_TOKEN` starts `gho_`) + general knowledge of GitHub's prefixes | 2026-12-21 |
+| The wizard cannot see which repos were ticked on the token's page. H's token for `lotus-workspace` also covers `agentsetup`: from inside the sandbox `gh repo view` worked for it, and was refused for `ootz0rz/news` and `ootz0rz/HAlocal` | Seen (H ran them) | 2026-12-21 |
 
 ## Linear
 
-Read on 2026-12-20. **No workspace has been created and nothing has been tried.**
+Rows dated 2026-12-20 and marked Docs or Report were read before H had a workspace. Rows
+marked Seen are from H's workspace `hardeepme`: one team, "AI Agents", issue ids `AI-n`,
+Free plan.
 
 | Fact | How we know | Checked |
 |---|---|---|
@@ -160,6 +167,13 @@ Read on 2026-12-20. **No workspace has been created and nothing has been tried.*
 | A sandbox that is an SSH target can hold its own Linear connection with a key limited to one team and to read, create issues and create comments, and Orca's task list and agent commands still work with it | **Not tested**. The check that decides whether Linear fits | |
 | Jira does not bill service accounts; five are free | Report | 2026-12-20 |
 | Plane bills each admin or member account. Whether agent accounts are exempt was not established | Report | 2026-12-20 |
+| Personal API keys are made at Settings → Account → Security & access → Personal API keys (`https://linear.app/settings/account/security`). H made one limited to the "AI Agents" team with Read and Write | Seen (H did it) | 2026-12-20 |
+| Through such a key in Orca, an agent acts as H in Linear | Seen (the agent's own report, `env.md`) | 2026-12-20 |
+| Linear's API host is `api.linear.app`. From a sandbox it is refused until allowed | Seen (403 until `sbx policy allow network`) | 2026-12-20 |
+| Settings → Integrations → GitHub shows, for H: the `ootz0rz` connection with "Code access enabled"; "Your personal GitHub account: Connected"; "Link commits to issues" on; "Treat assignees as owners" on; "GitHub issue sync: No repositories linked"; "Comments in GitHub" on for private repositories, with "Include issue descriptions in comments" on; a branch format, `{{username}}/{{label: feature}}/{{identifier}}--{{title}}` | Seen (H's screenshots) | 2026-12-20 |
+| That page does not list the repos Linear can see. The list is in the Linear app's installation on GitHub | Seen (not on the page). Where it is on GitHub: from memory, **not seen** | 2026-12-20 |
+| A file name such as `AGENTS.md` typed into an issue becomes a web link. Backticks stop it | Seen (H's test issue) | 2026-12-20 |
+| Linear's pull request rules moved a real issue: draft opened to In Progress, ready to In Review, merged to Done | **Not recorded** from the first run. The setup check records it. Roadmap C28, C36 | |
 
 ## Self-hosted trackers
 
@@ -223,7 +237,7 @@ Entry points: [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) · [`sbx
 | Each sandbox is a small virtual machine with its own filesystem, network and Docker daemon | Docs | 2026-12-20 |
 | On Windows it needs Windows 11 x64 and the Windows Hypervisor Platform | Docs (_link not kept_) | 2026-12-20 |
 | A sandbox can be created with no host folder attached: `sbx create --name NAME claude`. Needs `sbx` 0.42.0 or later. Its working directory is `/home/agent/workspace` | Docs (_link not kept_) | 2026-12-20 |
-| Defaults: all CPUs; memory half the host, capped at 32 GiB; 20 GB root disk; 10 GB Docker data disk | Docs (_link not kept_) | 2026-12-20 |
+| Defaults: all CPUs; memory half the host, capped at 32 GiB; 20 GB root disk; 10 GB Docker data disk. On `lotus-workspace`: `/` is 20G with 19G free, and `/var/lib/docker` is its own disk, `/dev/vde`, 9.8G, empty | Docs + Seen (`df -h`, `docker system df`, pasted by H) | 2026-12-21 |
 | `sbx secret set github --sandbox NAME` stores a GitHub token. A proxy on the host adds it to requests, so the token is not inside the sandbox | Docs (_link not kept_) | 2026-12-20 |
 | GitHub is the only built-in sign-on service. GitLab and Gitea come as kits. No Bitbucket kit was found. SSH agent forwarding exists, and an experimental `sbx secret set-custom` | Docs (_link not kept_) | 2026-12-20 |
 | Network presets: Open, Balanced, Locked Down. Private IP ranges are blocked by default. `sbx policy allow network --sandbox NAME` adds an allowance | Docs (_link not kept_) | 2026-12-20 |
@@ -238,7 +252,7 @@ Entry points: [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) · [`sbx
 | Workaround passed around by users: a folder junction from `%LOCALAPPDATA%\DockerSandboxes\sandboxes` to another drive. One user reported it working in mid-2026, with the SSH config unreadable through it, and suggested putting the junction one level down at `sandboxes\state`. Another reports junctions stopped working from 0.46; that report involved a ReFS drive. A junction on only part of the tree fails with "path escapes from parent" | Report (issues 228 and 905) | 2026-12-20 |
 | `SANDBOXES_STORAGE_ROOT` was added in `sbx` 0.29.0 and is seen in use on macOS with an external disk. Two daemons with different roots under one user conflict. Nothing found shows it working, or not, on Windows | Report ([sbx-releases issue 972](https://github.com/docker/sbx-releases/issues/972)) + Docs (FAQ) | 2026-12-20 |
 | `sbx diagnose` checks the state directory and its free space. `sbx df` shows what sandboxes use | Docs ([troubleshooting](https://docs.docker.com/ai/sandboxes/troubleshooting/)) | 2026-12-20 |
-| A sandbox's disk sizes are set at creation: `DOCKER_SANDBOXES_ROOT_SIZE` for the root disk and `DOCKER_SANDBOXES_DOCKER_SIZE` for the Docker data disk | Docs (same page) | 2026-12-20 |
+| A sandbox's disk sizes are set at creation: `DOCKER_SANDBOXES_ROOT_SIZE` for the root disk and `DOCKER_SANDBOXES_DOCKER_SIZE` for the Docker data disk, for example `DOCKER_SANDBOXES_DOCKER_SIZE=30g sbx create ...`. The Docker disk's default for every new sandbox is the setting `sandbox.disk.dockerVolume` (`sbx settings set sandbox.disk.dockerVolume 20g`), minimum 512 MiB. None of these resizes an existing sandbox. `sbx create` 0.57.0 has no flag for either size | Docs ([troubleshooting](https://docs.docker.com/ai/sandboxes/troubleshooting/), [settings](https://docs.docker.com/ai/sandboxes/configuration/settings/)) + Seen (`sbx create --help`). Changing a size: **not tested** | 2026-12-21 |
 | `sbx create AGENT [PATH...]`: the path is optional. With none there is no host folder in the sandbox. Flags the wizard uses: `--name`, `--cpus` (0 means automatic), `-m/--memory` (default half the host's memory, between 512 MiB and 32 GiB) | Docs ([`sbx create`](https://docs.docker.com/reference/cli/sbx/create/)) | 2026-12-20 |
 | A sandbox name is 2 to 63 letters, numbers, hyphens or periods; each dot-separated part starts and ends with a letter or number; `default` is reserved, and on Windows so are device names such as `con`. The wizard also refuses periods, because the sandbox is reached as `NAME.sbx` | Docs (same page) | 2026-12-20 |
 | `sbx create` prints progress and may take minutes the first time, while an image downloads. The wizard therefore runs it with its output shown, not captured | Docs (progress exists) + reasoning | 2026-12-20 |
@@ -257,9 +271,23 @@ Entry points: [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) · [`sbx
 | `sbx policy allow network [--sandbox NAME] HOSTS`: hosts are comma separated. Without `--sandbox` the rule applies to every sandbox | Docs ([`sbx policy allow network`](https://docs.docker.com/reference/cli/sbx/policy/allow/network/)) | 2026-12-20 |
 | `sbx setup ssh` writes an SSH config with the host pattern `*.sbx` and includes it from `~/.ssh/config`. It can be re-run at any time. The whole `sbx setup` command is marked experimental | Docs ([`sbx setup ssh`](https://docs.docker.com/reference/cli/sbx/setup/ssh/)) | 2026-12-20 |
 | `sbx --no-input` makes a command fail instead of asking a question. A confirmation needs a real terminal; piping `y` does not work | Docs (CLI reference, CI page) | 2026-12-20 |
-| The wizard's `sbx` commands, run against real `sbx` on Windows | **Not tested**. Roadmap C13, C31 | |
+| The wizard's `sbx` commands of 2026-12-20 work against real `sbx` 0.57.0 on Windows: `version`, `secret ls`, `setup ssh`, `ls -q`, `create --name N --cpus C --memory M claude`, `secret set github --sandbox N`, and `exec N -- bash -lc '...'` with the long one-line clone script | Seen (H's real run) | 2026-12-20 |
 | Moving sandbox storage to an NTFS drive on H's desktop, by the variable or by a junction, with H's `sbx` version | **Not tested**. Roadmap C10 | |
 | Whether sandboxes come back by themselves after Windows restarts | **Not tested** | |
+| `sbx create --help` in 0.57.0, read in full. Of use here: `-p/--publish [[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]` publishes a port at creation; `--skills off\|readonly\|readwrite` sets how the shared skills store appears, default `readonly` or the setting `skills.defaultMode`; `--deny-network` adds a deny rule, and its text names `sbx policy ls NAME` and `sbx policy rm network --sandbox NAME --resource HOST`; `--clone` runs the agent on a clone of a host repo; `--no-input` never prompts | Seen (pasted by H) | 2026-12-21 |
+| The help describes `--skills readonly` as "store linked in read-only, directory stays writable". In `lotus-workspace`, `mkdir -p` in `~/.claude/skills` worked and writing a file failed with "Read-only file system" | Seen (both). The two do not quite agree; not looked into | 2026-12-21 |
+| `sbx` keeps skills in one store per computer, on Windows at `%LOCALAPPDATA%\DockerSandboxes\sandboxes\state\agent-skills`. Every sandbox sees it at `/home/agent/.claude/skills`. It outlives a sandbox | Seen (the path, printed by `sbx skills add`; the mount) + Docs (shared, outlives) | 2026-12-20 |
+| `sbx skills add https://github.com/stablyai/orca --skill orca-linear` printed "Added 1 skill into" that path. `sbx skills ls` listed it, and `ls ~/.claude/skills` in the running sandbox showed it at once. `sbx`'s own message says sandboxes pick skills up "after their next start" | Seen (H ran them) | 2026-12-20 |
+| Other skills commands: `sbx skills update`, `sbx skills rm`, `sbx skills import`; several `--skill NAME` in one `add` | Docs. **Not tested** | 2026-12-20 |
+| The layout of `sbx skills ls`. The wizard looks for a skill's name in the first column, then in any column, then for a folder of that name in the store | The wizard's reading is **not tested** against real output. Roadmap C41 | |
+| The lowest `sbx` version that has `sbx skills` | **Not checked**. A kit's notes say the store has been read-only by default since 0.43.0 (Report). The wizard asks `sbx` and says so if the command is missing | |
+| A request to a host that is not allowed gets HTTP 403, "Approval required for HOST:443", from the proxy at `gateway.docker.internal:3128`. `sbx policy log` shows it. `sbx policy allow network --sandbox lotus-workspace api.linear.app` let Orca's Linear connection through | Seen (the agent's `env.md`; H's run) | 2026-12-20 |
+| Allowing a host that is already allowed: accepted quietly, or an error | **Not tested**. The wizard will do it on H's next run. Roadmap C40 | |
+| `sbx secret ls` on H's desktop: `lotus-workspace  service  github  (stored)` and `(global)  service  anthropic  (oauth configured)`. No global `github` | Seen (pasted by H) | 2026-12-21 |
+| Inside the sandbox `GH_TOKEN` is 40 characters starting `gho_`, not the `github_pat_` token H made. What the sandbox can reach is exactly what H's token covers. So the proxy supplies the real token and the value inside is, as far as can be told, a stand-in | Seen (length and prefix only; reach by `gh repo view`). Using the value from outside the sandbox: **not tested**, roadmap C45 | 2026-12-21 |
+| No host folder is mounted in `lotus-workspace`: the repo's folder is on `/`, the sandbox's own overlay disk | Seen (`findmnt -T`, pasted by H) | 2026-12-21 |
+| A command sent as `ssh NAME.sbx "..."` runs in `sh`, not bash: `${VAR:0:4}` fails with "Bad substitution". Wrap it: `ssh NAME.sbx "bash -c '...'"` | Seen | 2026-12-21 |
+| A sandbox made with `--cpus 8 --memory 16g` reports 8 cores and 15 GiB | Seen (`env.md`) | 2026-12-20 |
 
 ## Orca
 
@@ -278,11 +306,38 @@ Entry points: [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) · [`sbx
 | Orca has bots: named, persistent agents on your own machine with a role, memory files and automation rules. A bot is started by a mention or DM in Slack, by "@Orca" plus the bot's name or a `bot:` label on a Linear issue, by a mention on a GitHub issue or pull request, by a CI failure or review request, by mail, calendar or a webhook. It starts a fresh Claude Code or Codex session in a new worktree, watches it, and returns a pull request. Decisions for a person go to a "Needs you" list | Report (an article dated 2026-12-16 on besthub.dev). **Not Orca's own docs. Not tried** | 2026-12-20 |
 | Orca automations: triggers are schedules, connector events, webhooks and manual runs. A run can reuse an existing workspace or make a new worktree per run, on an SSH connection or a paired remote runtime. Runs of one automation are queued while starting; duplicate events are dropped. Results can go back to the originating thread or to a Linear issue comment. A headless runtime can run schedules without the desktop window. Event filters are resolved "through the bot's connected cloud" | Report (a generated summary of Orca's source docs on greptile.com). **Not tried** | 2026-12-20 |
 | What Orca's bots need for Linear and GitHub access, whether events pass through an Orca cloud service, whether H's Orca version has them, and whether a bot can start a worker inside an `sbx` sandbox | **Not checked**. Roadmap C38 | |
+| **The labels of Orca 1.4.315 on Windows**, as H's screenshots show them: the Settings sidebar, Remote hosts, the Add SSH host dialog and its Advanced part, a connected host and its menu, "Open host project" | Seen. Written out in [wizard-updates.md §6](wizard-updates.md#6-labels-as-seen-in-orca-14315-on-windows) | 2026-12-20 |
+| A sandbox is added under Settings → Remote hosts → SSH hosts → Add host, with Host or alias `NAME.sbx` and Username `_default_user_`. There is no Test button. "Sync ~/.ssh/config" did not list the `*.sbx` wildcard. The first connection took "a long while"; then the host reads "Connected", tagged "Orca server", and appears under Servers as "NAME.sbx · Linux · … · Over your SSH connection · v1.4.315" | Seen | 2026-12-20 |
+| On first connect Orca installs its own server inside the sandbox. Its command line is then at `/home/agent/.orca/cli/bin/orca` | Report (Orca's release notes, through a mirror) + Seen (the path, `env.md`) | 2026-12-20 |
+| A repo inside the sandbox is added from Create workspace → "Open host project": Host, Host path, then **Add Git Project** | Seen | 2026-12-20 |
+| An SSH host has a switch "Browser tab control", on by default: "Lets agents on this host use browser tabs in its workspaces. No access to files, clipboard, or cookies." There is no "Allow this host's orca CLI to control Orca" switch, which October's release notes describe | Seen | 2026-12-20 |
+| An agent started from a Linear issue is given two lines: "Linked Linear issue: AI-2" and the link. Not the description. The branch is named from Linear's branch format | Seen | 2026-12-20 |
+| Orca keeps one Linear connection per host. The desktop's does not reach a sandbox. Inside the sandbox, `orca host list --json` returns one host, "this machine" | Docs (Orca's CLI reference) + Seen (H's paste) | 2026-12-21 |
+| With a connection on the sandbox's host, `api.linear.app` allowed and the `orca-linear` skill installed, an agent read its issue by itself with `orca linear issue --current --full` | Seen (H's report) | 2026-12-20 |
+| Orca's install button for a skill fails in a sandbox: "Needs attention · Orca can't write to ~/.claude/skills" | Seen. Cause: `sbx`'s read-only store | 2026-12-20 |
+| Skills in `stablyai/orca`: `orca-linear`, `orchestration`, `orca-cli`, `computer-use`, `orca-emulator`, `orca-emulator-android`, `orca-per-workspace-env`, and `linear-tickets`, an older name for `orca-linear` that the wizard does not offer (H) | Report (third-party listings of the repo). `orca-linear` Seen. GitHub's own listing of the folder could not be read. Roadmap C41 | 2026-12-21 |
+| H's Orca names four install buttons: "General > Command Line > Orca skill for agents", "Orchestration skill", "Browser Use skill", "Mobile > Agent mobile emulator control > Orca CLI Skill". Which repo skill each installs | Seen (the names, as H gave them). The mapping: **not checked** | 2026-12-20 |
+| Per-workspace environments: each worktree can boot its own runtime, a cloud sandbox, a VM or a local Docker container, from a recipe in `orca.yaml` with lifecycle scripts in the repo. Switched on under Settings → Experimental. Set-up goes through a base snapshot, an agent sign-in snapshot, the recipe and `orca vm recipe doctor`. The `orca-per-workspace-env` skill is the guide | Docs ([Ways to run Orca](https://www.onorca.dev/docs/ways-to-run)) + Report (listings of the skill). **Not tested** | 2026-12-21 |
+| Orca has a setup script and an archive script per repository, run when a worktree is created and before it is removed, with `ORCA_ROOT_PATH` and `ORCA_WORKTREE_PATH` set. A bug report says the two variables were missing on Windows with WSL in 1.4.144 | Report ([a developer's write-up](https://dev.to/croustibat44/running-parallel-claude-code-agents-on-laravel-with-orca-my-setup-and-archive-scripts-3ijn), [issue 9206](https://github.com/stablyai/orca/issues/9206)). Not looked for in 1.4.315 | 2026-12-21 |
+| Not seen on a screen: Remote hosts → This computer → Manage; Settings → Integrations → Linear with a host chosen; the dialog that makes a workspace from an issue; where a phone is paired | Roadmap H37 | |
+| Whether Orca showed "Needs You" when the agent in the sandbox stopped to ask | **Not reported** from the first run. Roadmap C28 | |
+| Orca's command line, terminals: `orca terminal create --worktree active --title "tests" --command "npm test" --json` makes a terminal; `orca terminal close --terminal <handle> --json` closes one, and `--worktree active --all` closes every terminal in a workspace; closing stops the process and removes the terminal; `orca terminal send --terminal <handle> --text "…" --enter`, `orca terminal read --terminal <handle>`, `orca terminal wait --terminal <handle> --for tui-idle --timeout-ms N`; `orca terminal stop` is kept only for older tooling | Docs ([CLI reference](https://orca.dev/docs/cli/reference), a stored copy) | 2026-12-21 |
+| `orca terminal close --tab` | H's command (2026-12-21). Orca's reference page does not mention `--tab`; a third-party listing of 1.4.154's commands shows `close [--tab]`. **Not tested** by us. Roadmap C46 | 2026-12-21 |
+| An agent started by `orca agent launch` or `orca orchestration worker-start` becomes a structured chat when the Chat UI setting is on and the agent and host support it, and a terminal otherwise. `worker-start --terminal` reuses an existing pane and forces terminal behaviour; it cannot be combined with `--model` or `--effort` | Docs ([orchestration](https://orca.dev/docs/cli/orchestration), [CLI reference](https://orca.dev/docs/cli/reference), stored copies) | 2026-12-21 |
+| `orca orchestration worker-release --dispatch <id>`, after an accepted `worker_done`, archives the worker's output and closes only that coordinator-owned agent terminal. A terminal that `worker-start --terminal` attached but did not create is left open and is closed with `orca terminal close --terminal <handle>`. When release answers `release_pending` or `release_unknown`, Orca says not to fall back on a broad `terminal close` | Docs (orchestration page) | 2026-12-21 |
+| An SSH target cannot host a new worktree through `worker-start --on` | Docs (orchestration page). What this means for a sandbox, which is an SSH host with its own Orca server: **not known** | 2026-12-21 |
+| `orca skills get NAME` prints the version-matched guide for a skill; the skill files themselves are short stubs that point to it | Report (listings of the skills). **Not tested** | 2026-12-21 |
+| An agent in a sandbox starting another agent in an Orca terminal, and closing it | **Not tested**. Roadmap C46 | |
+| Orca's command line, Linear: an issue is created with `orca linear save-issue --team ENG --title "…" --json`, omitting an id; creating needs `--team` and `--title`. `orca linear create` is the same thing under another name. Also `orca linear team list`, `team states --team ENG`, `project list --query …` | Docs ([CLI reference](https://orca.dev/docs/cli/reference); a mirror of it) | 2026-12-21 |
+| Flags of `orca linear create`: `--title`, `--body <text>` or `--body-file <path>` (`-` for standard input), `--team <key or id>`, `--project <id or exact name>`, `--state <id or exact name>`, `--assignee`, `--priority`, `--estimate`; also `--write-id <uuid>`, with which a repeated command returns the same issue | Report (a transcript of the CLI's own schema in another project's tracker; issues and a pull request in Orca's repo that use `--body-file` and `--write-id`) | 2026-12-21 |
+| A Linear write with an empty `--workspace` is resolved across every connected workspace, so it can land in the wrong one when several are connected | Report ([Orca issue 63377](https://github.com/stablyai/orca/issues/63377)). H has one workspace | 2026-12-21 |
+| Whether `orca` is on PATH on H's desktop, whether it is a `.cmd` file there, whether the desktop's Orca has a Linear connection, and what `orca linear create --json` prints. The wizard looks for an issue id and a `linear.app` link in the output | **Not known**. Roadmap C47 | |
+| The old install name `linear-tickets` still works for the `orca-linear` skill | Docs (a mirror of Orca's CLI reference) | 2026-12-21 |
 
 ## The wizard on H's desktop
 
-From H's two dry runs on 2026-12-20, pasted into the chat. A dry run makes read-only calls
-for real and prints the rest.
+From H's two dry runs on 2026-12-20, pasted into the chat, and the real run that night. A
+dry run makes read-only calls for real and prints the rest.
 
 | Fact | How we know | Checked |
 |---|---|---|
@@ -295,7 +350,11 @@ for real and prints the rest.
 | A dry run saved nothing: no `projects/` or `machines/` folder appeared in the repo | Seen (listing afterwards) | 2026-12-20 |
 | H's answers in the dry run: project and sandbox name `lotus-workspace`, 8 cores, 16g, commits as `lotus-workspace-agent`, no extra hosts. Not saved, so they are asked again on the real run | Seen | 2026-12-20 |
 | The paste shows `--dry-run machine` entered a second time with no output under it | Seen. Not explained; most likely cancelled at the prompt | 2026-12-20 |
-| Everything that changes something: the ruleset, the pull request, `sbx create`, `sbx secret set`, `sbx exec`, `sbx setup ssh` | **Not run** | |
+| The real run, night of 2026-12-20, version `f690f22`: `machine` finished. `project` created both rulesets, opened pull request 1 (merged by H), created the sandbox ("8 cores, 16g, no host folders attached"), stored the token, cloned the repo. Its summary table reads done for every step; "Extra network access" was skipped | Seen (H's pasted table) | 2026-12-21 |
+| "Done" in that table does not mean a by-hand step worked. The prompt took its answer on the key, a stray Enter answered the next one, and the default for "Is this done?" was yes. Several by-hand steps described screens that do not exist | Seen (found in testing; H's reports) | 2026-12-21 |
+| The wizard saved `projects/lotus-workspace.toml` and `machines/pcseidon.toml`. The Linear host H allowed by hand is not in the project file | Seen | 2026-12-21 |
+| Which stages of that run's end-to-end check passed | **Not recorded**. H: "I gave you whatever details I had". The test issue produced an `env.md` at the repo's root | |
+| The version of 2026-12-21: 125 unit checks, 263 scenario checks and one full terminal session pass, all against stand-ins for `gh` and `sbx` on Linux | Seen (Claude's runs). Against real tools: **not run**. Roadmap C40 | 2026-12-21 |
 
 ## Claude Code
 
@@ -305,7 +364,8 @@ for real and prints the rest.
 | A `CLAUDE.md` can import another file with `@path`, for example `@AGENTS.md`. The imported file is loaded along with it. Anthropic's docs give this as the way to share one set of instructions with other agents, and as the way to use on Windows, where a symlink needs extra rights | Docs (same page) | 2026-12-20 |
 | An import inside backticks or a code block is not followed | Docs (same page) | 2026-12-20 |
 | Imports can nest, five levels deep | Docs (same page) | 2026-12-20 |
-| An agent in a sandbox, in an Orca worktree, loads the working agreement through that import | **Not tested**. Roadmap C34 | |
+| An agent in a sandbox, in an Orca worktree, loads the working agreement through that import: it quoted `AGENTS.md` and followed it | Seen (the agent's reply) | 2026-12-20 |
+| In the sandbox Claude Code is 2.1.353 and runs with permission prompts off | Seen (`env.md`) | 2026-12-20 |
 
 ## Tailscale
 
@@ -316,13 +376,15 @@ for real and prints the rest.
 ## The lotus-workspace repo
 
 Read from H's local clone on 2026-12-20. One file was added that day at H's request
-(`docs/first-run.md`); nothing else was changed.
+(`docs/first-run.md`). On 2026-12-21 that file was corrected in two places and
+`docs/dev-environment-notes.md` was added; both were committed there as `8c7a330` at H's
+request, not pushed.
 
 | Fact | How we know |
 |---|---|
 | A WordPress block theme. The tracked artifact is the theme under `public_html/wp-content/themes/`; WordPress core, config and uploads are git-ignored | Seen |
 | `CLAUDE.md` says there is no build, lint or test tooling, and that the theme is frozen | Seen |
-| There is no `AGENTS.md` | Seen |
+| There was no `AGENTS.md` until the wizard's pull request 1, merged 2026-12-20. It carries the working agreement as written that day; the update of 2026-12-21 reaches it when `project` is re-run. H's desktop clone had not pulled it when last listed | Seen |
 | `.claude/settings.json` enables the `superpowers` plugin. `.claude/agents/` holds 12 role files | Seen |
 | `lotusdocker/` is the old sandbox: one container with Apache, PHP 8.3, MySQL, wp-cli, Playwright and Claude Code; the site on `localhost:4040` | Seen |
 | The `origin` remote uses SSH. The old agent committed as `lotus-agent <agent@sandbox.local>` | Seen |
@@ -337,3 +399,6 @@ Read from H's local clone on 2026-12-20. One file was added that day at H's requ
 | `docs/first-run.md` was added to H's clone on 2026-12-20 as commit `552321b`, not pushed. Until then nothing in the lotus folders had been changed from here | Seen (`git log`, `git status`) |
 | Seen from the Linux helper shell, 177 files in the clone show as modified. H's Windows git checks files out with Windows line endings and the helper shell does not convert them. Nothing was staged before the commit and one file was committed | Seen |
 | `docs/` holds 20 files in `phases/` (frozen plans, one addendum, two hand-off notes), 27 dated retros, 6 SEO log entries, 11 page content docs, a 35 KB design bible and a deploy runbook. The largest retro is 88 KB | Seen |
+| `lotusdocker/docker-compose.yml` fixes the Compose project name, the container name, five volume names and the port `4040:4040`, so that stack can run once per machine. The port is the same inside and out because WordPress redirects to its own address | Seen (the file), 2026-12-21 |
+| GitHub deletes a merged pull request's branch in this repo | Seen: H switched it on, 2026-12-21 |
+| The question of several WordPress sites at once, and the sandbox's disk sizes, are written up in the repo as `docs/dev-environment-notes.md` | Written 2026-12-21 |

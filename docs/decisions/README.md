@@ -26,6 +26,23 @@ Rules:
 
 Newest first.
 
+- [2026-12-21-terminal-agents.md](2026-12-21-terminal-agents.md): **an agent that starts
+  another agent starts it in an Orca terminal and closes that terminal when it is done
+  with it** (H). The reviewing agent is started this way
+- [2026-12-21-setup-check-and-run-fixes.md](2026-12-21-setup-check-and-run-fixes.md):
+  **the wizard carries a default setup check**, creates its issue through Orca, and records
+  what H saw, nine things (H); **GitHub deletes a branch when its pull request merges**,
+  the agent does not (H); **by-hand labels come only from a screen or a current vendor
+  page**; yes/no prompts wait for Enter; the wizard checks whether an agent can reach this
+  repo, which for `lotus-workspace` it can, on purpose for now (H); `projects/` and
+  `machines/` are committed. A disk size for the sandbox is not built (H)
+- [2026-12-21-orca-skills.md](2026-12-21-orca-skills.md): **Orca's skills go into `sbx`'s
+  shared store through `machine`, seven offered, each explained** (H). Per-workspace
+  environments are a `lotus-workspace` question, not the wizard's (H)
+- [2026-12-21-agents-read-linear.md](2026-12-21-agents-read-linear.md): **agents read and
+  update their own Linear issue through Orca**, with a key from H's account limited to the
+  team, Read and Write (H). Reverses "no Linear key for agents". What they may and may not
+  do is an agreement, not a permission
 - [2026-12-20-second-agent-review.md](2026-12-20-second-agent-review.md): **before a pull
   request is marked ready, an agent that did not write it reviews it**, and the pull
   request records what it found (H). A dispatcher, so agents pick work up themselves, is a

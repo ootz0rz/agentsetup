@@ -1,5 +1,7 @@
 # 2026-12-20: The wizard is revised to the Linear and Orca design
 
+_Changed in part by the records of 2026-12-21: [agents read Linear](2026-12-21-agents-read-linear.md), [Orca's skills](2026-12-21-orca-skills.md), [the setup check and the run's fixes](2026-12-21-setup-check-and-run-fixes.md), [terminal agents](2026-12-21-terminal-agents.md)._
+
 ## Context
 
 The first wizard (commit `70c3771`) built a tracking design H rejected: status labels copied

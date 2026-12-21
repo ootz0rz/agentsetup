@@ -1,5 +1,7 @@
 # 2026-12-20: lotus-workspace is overhauled from a first-run brief
 
+_Changed in part by [2026-12-21-agents-read-linear.md](2026-12-21-agents-read-linear.md): the agent now reads its Linear issue itself, and the brief was corrected on 2026-12-21._
+
 ## Context
 
 `lotus-workspace` was built around a setup H has retired: a container called `lotusdocker`,

@@ -1,6 +1,6 @@
 # Roadmap and to-do list
 
-_Last updated: 2026-12-20 · Status: ✅ done · 🔄 in progress · ⬜ not started · ⏸ parked_
+_Last updated: 2026-12-21 · Status: ✅ done · 🔄 in progress · ⬜ not started · ⏸ parked_
 
 The single list of what is done, in progress and next. If a to-do is not here, it is not
 tracked. Design detail lives in [architecture.md](architecture.md); reasons live in
@@ -35,10 +35,42 @@ merge is covered by what is built. Agents starting by themselves is not
 Last that day: review by a second agent went into the working agreement, and the
 dispatcher became a to-do for later (phase 12).
 
-Next, in order: H pushes `lotus-workspace` (H31); the real run of `machine` and `project`
-(phase 7); H makes the first Linear issue pointing at `docs/first-run.md` (phase 9). No
-sandbox, token or ruleset has been created for any project. No step of the wizard that
-changes anything has run for real.
+**The first real run, night of 2026-12-20.** H pushed both repos and ran `machine` and
+`project` on the desktop. The automatic steps worked: the sandbox `lotus-workspace` exists,
+has its token and its clone, and the working agreement is merged in the repo. Most by-hand
+steps did not match Orca 1.4.315, and an agent could not read its own Linear issue until
+three things were added by hand. H decided that agents read and control their issues
+themselves, which reverses "agents hold no Linear key", and that the wizard offers all of
+Orca's skills. H and Claude got each step working in chat.
+
+Everything that run showed, and every change it called for, is in
+[wizard-updates.md](wizard-updates.md).
+
+**The update, 2026-12-21.** H approved a default setup check ("this version looks good")
+and gave the go for the whole list. Claude worked through it the same night: the working
+agreement, the wizard, the tests and the docs. Partway through H added a rule: an agent
+that starts another agent starts it in an Orca terminal and closes it when done. What was
+decided is in four records dated 2026-12-21 under [decisions/](decisions/README.md). **None of the new wizard steps has run against real GitHub, `sbx` or Orca**: they were tested against
+stand-ins on Linux only (C40, C47). H then answered the open questions and said "commit it
+all": both repos are committed, by Claude, and not pushed.
+
+During that work H asked about running WordPress for several workspaces at once. He ruled
+it a `lotus-workspace` question, not the wizard's. It is written up in that repo as
+`docs/dev-environment-notes.md`, with the sandbox's measured disk sizes.
+
+Next, in order:
+
+1. H pushes both repos: `agentsetup` (two commits) and `lotus-workspace` (`8c7a330`).
+2. On the desktop: `--dry-run project lotus-workspace`, then for real. Expect: the Linear
+   host allowed again and recorded; a pull request that replaces the working agreement in
+   `lotus-workspace`'s `AGENTS.md`; a note that the agent's token reaches `agentsetup`, recorded as
+   deliberate; the step "Give the agent Linear access", already done by hand, to answer
+   yes to.
+   Then `machine`, for the skills.
+3. The setup check: `uv run agentsetup.py check lotus-workspace`. The wizard tries to
+   create the issue through Orca (C47). This is the first full pass through the loop that
+   gets recorded.
+4. H makes the first real Linear issue, pointing at `docs/first-run.md` (phase 9).
 
 ## Waiting on H
 
@@ -64,8 +96,17 @@ key.
 | H27 | ~~Answered 2026-12-20: yes. The wizard adds a ruleset on all tags: no update, no deletion, nobody exempt; creation allowed ([decision](decisions/2026-12-20-tag-protection.md)).~~ Protect tags too? | — |
 | H28 | ~~Answered 2026-12-20 ([decision](decisions/2026-12-20-lotus-first-run.md)). The brief is `docs/first-run.md` in `lotus-workspace`, commit `552321b`.~~ Read the draft first-run brief and answer its three questions | — |
 | H29 | ~~Answered 2026-12-20: yes ([decision](decisions/2026-12-20-second-agent-review.md)).~~ Add review by a second agent to the working agreement? | — |
-| H30 | ~~Answered in part, 2026-12-20: the dispatcher is a to-do for later (phase 12).~~ Still open for then: give agents a Linear key limited to read, create issues and create comments, so they can create tasks? It reverses an earlier starting point (no Linear key) | Phase 12 |
-| H31 | Push `lotus-workspace`: `git push` in your clone. The sandbox clones from GitHub, so the agent cannot see `docs/first-run.md` until you do. Pull first if GitHub is ahead | Phase 9 |
+| H30 | ~~Answered 2026-12-21, sooner than planned and wider: agents get a key with Read and Write, limited to the team, and create follow-up issues themselves ([decision](decisions/2026-12-21-agents-read-linear.md)).~~ Give agents a Linear key so they can create tasks? | — |
+| H31 | ~~Done 2026-12-20: both repos are pushed.~~ Push `lotus-workspace` | — |
+| H32 | ~~Split up on 2026-12-21. Answered: the Linear key, what an agent may do in Linear, "Browser tab control", the summary table, branch clean-up (GitHub's), the setup check's text. The rest are H33 to H37.~~ Answer the questions in [wizard-updates.md §5](wizard-updates.md#5-open-questions-and-things-to-verify) | — |
+| H33 | ~~Answered 2026-12-21: "why bother with the old name? no need for that". `linear-tickets` is out of the list; the seven left are all ticked.~~ Which skills should be ticked by default? | — |
+| H34 | ~~Answered 2026-12-21: "yes ideally the wizard creates the task". Built: `orca linear create` on the computer the wizard runs on, with a fall-back to printed text. Not run against a real Orca (C47).~~ Should the wizard create the setup-check issue itself? | — |
+| H35 | ~~Answered 2026-12-21: "yea it was on purpose for now, it's fine". Recorded in the project file; the wizard notes it and does not ask.~~ The agent's token for `lotus-workspace` also covers `agentsetup`. Deliberate? | — |
+| H36 | Turn off "Link commits to issues" on Linear's GitHub page? Then only a pull request can move an issue, and C29 goes away | Nothing urgent |
+| H37 | Three screens Claude has not seen, so the wizard describes them loosely: Orca's Remote hosts → This computer → Manage; Orca's Settings → Integrations → Linear with a host chosen; the dialog that makes a workspace from an issue. A screenshot of each, next time H is there | Sharper by-hand steps |
+| H39 | ~~Answered 2026-12-21: "yes ideally". Added, as the fifth of nine.~~ A ninth thing to tick in the setup check: the reviewer ran in its own Orca terminal and it was closed afterwards | — |
+| H40 | Give `agentsetup` the two rulesets the wizard gives a project repo? An agent's token reaches it now, on purpose, and it has none: an agent could rewrite or delete its history, which is the one thing H set out to prevent. One `gh api` call each, or Claude adds a small command to the wizard | Nothing blocked; H's protection goal |
+| H38 | ~~Done 2026-12-21: "commit it all". Two commits in `agentsetup`, by Claude: the update, then `projects/` and `machines/` by themselves. H asked whether progress should move out of the project file and decided "No need to move progress, it's fine as is". Not pushed.~~ Commit the update of 2026-12-21 | — |
 | H2 | ~~Superseded: tasks are in Linear.~~ Is the issue-carries-everything design on GitHub the one to go with? | — |
 | H3 | ~~Answered: it does not show in Linear. Orca's "Needs You" is the signal.~~ How should "this needs me" show? | — |
 | H4 | Which of the earlier fields still matter (Priority, Effort, dates, Risk, Complexity, Approval, Agent role, Agent session), and how they map onto Linear (C26) | Phase 3 |
@@ -106,7 +147,7 @@ sandbox, not on real work. Results go into [facts.md](facts.md).
 | C10 | Sandbox storage can be moved to another NTFS drive on H's desktop. Docker has no supported way. Try the `SANDBOXES_STORAGE_ROOT` variable first, then a folder junction, with H's test sandbox as the thing at risk | Phase 4. Needs H1 |
 | C11 | Sandboxes come back after Windows restarts | Phase 11 |
 | C12 | The `gh` in the sandbox is 2.103.0 or later, needed for `gh issue artifact` | `gh --version` in a sandbox |
-| C13 | The wizard works on real GitHub, real `sbx`, and Windows. **Partly done 2026-12-20:** both dry runs passed on the desktop, so every read-only call works. Still to see: each step that changes something | Phase 7, the real run |
+| C13 | The wizard works on real GitHub, real `sbx`, and Windows. **Done for the version of 2026-12-20:** H ran `machine` and `project` for real; every automatic step worked ([what ran](wizard-updates.md#1-what-ran-and-how-it-went)). The steps added on 2026-12-21 are C40 | — |
 | C14 | A token with Pull requests write and Issues read cannot change a plain issue: no comment, edit, label, status change, or comment deletion. H12 depends on this | Try each on a test issue. Expect a refusal every time |
 | C15 | With that same token, a pull request that names an issue still links to it, moves its status, and closes it on merge | Open a draft PR with "Fixes #n" on a test issue |
 | C16 | A GitHub App's one-hour token can be handed to `sbx` and replaced while a sandbox runs | Only if agents get their own identity (H7) |
@@ -118,21 +159,29 @@ sandbox, not on real work. Results go into [facts.md](facts.md).
 | C30 | When an agent converts its pull request back to a draft after H asks for changes, does Linear move the issue back to In Progress? | First real agent task |
 | C29 | Does a pushed commit that names an issue move it to In Review while its pull request is still a draft? The team's "opened" rule covers commits too | First real agent task |
 | C27 | ~~No longer needed: one issue has one pull request (H, 2026-12-20).~~ Two pull requests in two repos, both naming the same Linear issue | — |
-| C22 | Linear with Orca on a sandbox. First find out which connection an agent's `orca linear` commands use there: the sandbox's own or the desktop's. A bug report says agents on a remote Orca host use that host's connection, not the Mac's. Then put a key limited to one team and to read, create issues and create comments in that place. Does Orca's task list work, and do the agent's commands? | Phase 3. H creates the workspace and the keys; no key passes through an agent or a chat |
+| C22 | ~~Answered 2026-12-20 to 21: a sandbox's `orca linear` uses the sandbox's own connection. `orca host list --json` there shows one host. With a key that has Read and Write, an agent read its issue.~~ Still not tried: a key without Write (now C23 alone), and the desktop's Orca creating an issue from the command line (H34) | — |
 | C23 | With that limited key: the agent is refused when it tries to change or delete an existing issue. Then, with Write added: what it can destroy and whether H can restore it | Phase 3 |
 | C24 | Linear's GitHub integration moves an issue when the agent's pull request opens and merges, without the agent's key having Write | Phase 3 |
 | C25 | Whether an agent installed as a Linear app (its own name, no seat) can be used from Orca instead of a personal key, or has to talk to Linear directly. This is what would make Linear notify H about an agent's comment | Phase 3 |
-| C28 | With an agent running in a sandbox: when it stops for a question, does Orca's "Needs You" show on the Mac and reach the phone? | Phase 8 |
+| C28 | With an agent running in a sandbox: when it stops for a question, does Orca's "Needs You" show on the Mac and reach the phone? Not reported from the first run | The setup check, third thing to tick. From the Mac: phase 8 |
 | C26 | Whether Linear has custom fields, and how H's field list would map if not | Phase 3 |
-| C31 | The wizard's `sbx` commands on real `sbx`, on Windows: `sbx exec NAME -- bash -lc '...'` with a long one-line script; `gh repo clone` inside the sandbox using the token `sbx` holds; `sbx create` and `sbx setup ssh` showing their own prompts | Phase 7. Part of C13 |
-| C32 | Whether H's desktop has a global GitHub secret in `sbx`. **The wizard found none on 2026-12-20.** It reads `sbx secret ls` for a line with "global" and "github"; one look at that list by H would confirm the wizard reads it right | H: run `sbx secret ls`, do not paste it |
+| C31 | ~~Done 2026-12-20: `sbx exec NAME -- bash -lc '...'` with the long one-line script, `gh repo clone` inside the sandbox, `sbx create` and `sbx setup ssh` all worked on Windows.~~ | — |
+| C32 | ~~Confirmed 2026-12-21: H pasted `sbx secret ls`. It lists the sandbox's own `github` secret and a global `anthropic` one, and no global `github`.~~ Whether H's desktop has a global GitHub secret in `sbx` | — |
 | C33 | Whether a sandbox's own GitHub token is kept when the sandbox is removed and created again under the same name | First rebuild of a sandbox |
-| C34 | An agent in a sandbox, in a worktree Orca made, has the working agreement loaded: `CLAUDE.md` imports `AGENTS.md` | Phase 7, in the end-to-end check. Ask the agent what its working agreement says |
+| C34 | ~~Seen 2026-12-20: the agent quoted `AGENTS.md` and followed it, to the point of not writing to Linear because the old wording forbade it.~~ An agent in a sandbox has the working agreement loaded | — |
 | C35 | Orca's task list shows Linear sub-issues, and a worktree can be made from one | When the first parent issue with sub-issues exists |
-| C36 | With its token (Contents and Pull requests), an agent can merge its own pull request once told it is approved, and Linear then shows Done | Phase 7, step 5 of the end-to-end check |
-| C37 | GitHub accepts the tag ruleset as the wizard sends it (`target: tag`, `~ALL`, rules `update` and `deletion`), and afterwards refuses to move or delete an existing tag while still allowing a new one | Phase 7, the real run. Then try `git push --force origin <tag>` and `git push --delete origin <tag>` on a throwaway tag made before the ruleset |
+| C36 | With its token (Contents and Pull requests), an agent can merge its own pull request once told it is approved, and Linear then shows Done. Not reported from the first run | The setup check, seventh thing to tick |
+| C37 | **Half done:** GitHub accepted the tag ruleset as the wizard sends it (2026-12-20). Still to try: it refuses a moved and a deleted tag and allows a new one | H, by hand, on a throwaway tag: `git push --force origin <tag>` after moving it, then `git push --delete origin <tag>`. Not something to ask an agent to test |
 | C38 | Orca's bots and automations: are they in H's Orca version; what Linear and GitHub access do they need; do events pass through an Orca cloud service; can a bot start a worker inside an `sbx` sandbox; can a `bot:` label on a Linear issue be the "pick this up" signal | Phase 12. Read Orca's own docs first, then try on a throwaway issue |
-| C39 | An agent in a sandbox does the second-agent review: it can start a fresh subagent or session there, the reviewer re-runs the checks, and the pull request shows what it found | Phase 7, step 4 of the end-to-end check |
+| C39 | An agent in a sandbox does the second-agent review: it can start a fresh subagent or session there, the reviewer re-runs the checks, and the pull request shows what it found. Not reported from the first run | The setup check, fourth thing to tick |
+| C40 | **The wizard's steps added on 2026-12-21, on real tools.** Each was tested against stand-ins only: `sbx skills ls` and `sbx skills add` driven by the wizard; the tick-box prompts in a Windows terminal; switching on "delete branch on merge" through the API (H's own `gh repo edit` worked); the question put to the sandbox about this repo (`sbx exec NAME -- bash -lc 'gh repo view ...'`); allowing a host that is already allowed; copying the issue text to the Windows clipboard; the new `check` command | H's next `--dry-run project`, then the real one, then `machine` |
+| C41 | The names of Orca's skills, and the layout of `sbx skills ls`. The wizard's seven names come from third-party listings of Orca's repo; only `orca-linear` is confirmed. The wizard reads the listing loosely and also looks in the store's folder | H: paste `sbx skills ls` after `machine` has run, and say which names `sbx` refused |
+| C42 | What happens to a task's workspace and worktree in the sandbox after its pull request merges, and whether an agent can remove its own. Each stays under `/home/agent/orca/workspaces/` | After the setup check: look at the merged task in Orca |
+| C43 | GitHub deletes the branch when the **agent** merges, as it does when H merges in the browser | The setup check, last thing to tick |
+| C44 | Other Linear hosts a sandbox needs, for example for attachments | `sbx policy log` after an agent has read an issue with an attachment |
+| C45 | The `gho_` value in the sandbox's `GH_TOKEN` is worthless outside it. Everything seen fits that; the one direct test has not been made | Only if H wants it proved. It means handling the value, so not through an agent or a chat |
+| C46 | An agent in a sandbox starts another agent in an Orca terminal, gives it a brief, reads its answer, and closes the terminal with `orca terminal close --terminal <handle> --tab`. Whether `--tab` is right and how it takes the handle; whether "active" or a path names the worktree | The setup check's review step. Ask the agent which commands it ran |
+| C47 | **The wizard creating the setup-check issue through Orca's command line, on the desktop.** Not run against a real Orca. To see: `orca` is on PATH there; it runs from Python when it is a `.cmd` file; the desktop's Orca has a Linear connection; `--state Todo` and `--project` with the exact name are accepted; the output holds the issue's id and link. If any of these fails the wizard prints the text for H to paste, and says what Orca answered | H's first `check`. Paste what the wizard prints if it does not say "Created" |
 
 ## Phases
 
@@ -212,7 +261,16 @@ sandbox, not on real work. Results go into [facts.md](facts.md).
    - ✅ Both dry runs passed on the desktop, 2026-12-20
      ([facts](facts.md#the-wizard-on-hs-desktop))
    - ✅ The revision is committed (H24), so the run is of committed code
-   - ⬜ The real run of `machine`, then `project`
+   - ✅ `machine` run for real, 2026-12-20
+   - ✅ `project` run for real, 2026-12-20 to 21: the summary table reads done for every
+     step ([what ran](wizard-updates.md#1-what-ran-and-how-it-went)). Both rulesets were
+     created and pull request 1 is merged
+   - ✅ The wizard, the working agreement and the docs updated from
+     [wizard-updates.md](wizard-updates.md), 2026-12-21. Tested offline; committed, not pushed
+   - ⬜ Re-run `project` and `machine` on the desktop with the update (C40, C41)
+   - ⬜ The setup check, run and recorded: `uv run agentsetup.py check lotus-workspace`
+     (C28, C36, C39, C43). Which stages of the first run's end-to-end check passed was
+     never recorded; this replaces it
    - `lotus-workspace` already has a `CLAUDE.md`. The wizard adds the pointer block under
      its heading and leaves the rest. Moving that text into `AGENTS.md` is phase 9
 8. ⬜ **Remote access.** Mac to desktop Orca to sandbox (C8). Phone. Fallback path if Orca's
@@ -225,7 +283,14 @@ sandbox, not on real work. Results go into [facts.md](facts.md).
    - ✅ Brief written and revised to H's answers: the first task is look and try, agree a
      plan with H, then carry it out ([decision](decisions/2026-12-20-lotus-first-run.md))
    - ✅ Committed to H's `lotus-workspace` clone as `docs/first-run.md`, `552321b`
-   - ⬜ H pushes it (H31)
+   - ✅ Pushed by H, 2026-12-20
+   - ✅ Corrected 2026-12-21: the agent reads its Linear issue
+     itself, and may create the extra issues once H agrees to a split
+   - ✅ `docs/dev-environment-notes.md` written there, 2026-12-21: several
+     WordPress sites at once, the sandbox's disks (20 GB, and 9.8 GB for Docker), options,
+     what to measure
+   - ✅ Both committed in H's clone as `8c7a330`, by Claude at H's request
+   - ⬜ H pushes it, so agents see them
    - ⬜ After phase 7: H makes the first Linear issue, with a description that says to
      start from `docs/first-run.md`, and starts an agent on it from Orca
    - Open points the brief hands to the agent to investigate: one WordPress per worktree or
@@ -244,7 +309,8 @@ sandbox, not on real work. Results go into [facts.md](facts.md).
     - ⬜ **To do, later: a dispatcher**, so that agents pick tasks up without H starting
       each one. First candidate: Orca's bots. Read Orca's own docs, then try one on a
       throwaway issue (C38)
-    - ⬜ A limited Linear key so agents can create tasks (C22, C23, H30)
+    - ✅ Agents can create tasks: follow-up issues, through the key they got on 2026-12-21
+      ([decision](decisions/2026-12-21-agents-read-linear.md)). Not yet seen done
     - ⬜ How H accepts work when no session is waiting on him
 13. ⬜ **Later.**
     - Codex as a second agent
