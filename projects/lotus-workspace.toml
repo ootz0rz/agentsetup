@@ -1,0 +1,30 @@
+name = "lotus-workspace"
+repos = [
+    "ootz0rz/lotus-workspace",
+]
+linear_project = "https://linear.app/hardeepme/project/lotus-wellness-center-website-04f87cd116dd/issues"
+linear_team = "AI"
+linear_project_name = "Lotus Wellness Center Website"
+agent = "claude"
+cpus = 8
+memory = "16g"
+agent_name = "lotus-workspace-agent"
+agent_email = "agent@sandbox.local"
+token_days = 90
+workspace_dir = "/home/agent/workspace"
+network_allow = []
+wizard_repo_allowed = true
+
+[progress]
+agent_token_repos = [
+    "ootz0rz/lotus-workspace",
+]
+agent_token_set = "2026-12-20"
+cloned = [
+    "ootz0rz/lotus-workspace",
+]
+claude_login = true
+ssh_checked = true
+orca_target = true
+linear_ready = true
+e2e_check = true

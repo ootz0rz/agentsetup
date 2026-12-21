@@ -1,0 +1,4 @@
+host = "pcseidon"
+sbx_version = "0.57.0"
+ssh_setup = "2026-12-20"
+orca_paired = true
